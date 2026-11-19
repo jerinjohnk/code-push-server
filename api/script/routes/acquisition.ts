@@ -17,7 +17,6 @@ import * as validationUtils from "../utils/validation";
 import * as q from "q";
 import * as queryString from "querystring";
 import * as URL from "url";
-import Promise = q.Promise;
 
 const METRICS_BREAKING_VERSION = "1.5.2-beta";
 
@@ -47,7 +46,7 @@ function createResponseUsingStorage(
     appVersion: appVersion,
     packageHash: packageHash,
     isCompanion: isCompanion && isCompanion.toLowerCase() === "true",
-    label: String(req.query.label),
+    label: req.query.label && String(req.query.label),
   };
 
   let originalAppVersion: string;
@@ -74,12 +73,23 @@ function createResponseUsingStorage(
   if (validationUtils.isValidUpdateCheckRequest(updateRequest)) {
     return storage.getPackageHistoryFromDeploymentKey(updateRequest.deploymentKey).then((packageHistory: storageTypes.Package[]) => {
       const updateObject: UpdateCheckCacheResponse = acquisitionUtils.getUpdatePackageInfo(packageHistory, updateRequest);
+      
+      // Set the appVersion of the response to the original one with the missing patch version or plain number
       if ((isMissingPatchVersion || isPlainIntegerNumber) && updateObject.originalPackage.appVersion === updateRequest.appVersion) {
-        // Set the appVersion of the response to the original one with the missing patch version or plain number
         updateObject.originalPackage.appVersion = originalAppVersion;
-        if (updateObject.rolloutPackage) {
-          updateObject.rolloutPackage.appVersion = originalAppVersion;
-        }
+      }
+
+      // appVersion of the response package has two purpose 
+      // 1. To indicate the binary app version when there is an update available
+      // 2. To indicate new binary app version when there is no update available 
+      // Currently, there's an infinite loop scenario in android when new code push release is roll out under 100%
+      //
+      // Android react-native-code-push sdk checks for appVersion to determine if it is proper update by comparing with the package appVersion with binary version
+      // If the code-push-server doesn't set the appVersion of rollout package in the response, the android sdk considers the response as different app version target, and it keeps remove the packages internally, which lead to infinite installing loop in mandatory update scenario.
+      // 
+      // We are not sure about the impact of original package appVersion, so we patch only rollout package appVersion.
+      if ((isMissingPatchVersion || isPlainIntegerNumber) && updateObject.rolloutPackage && updateObject.rolloutPackage.appVersion === updateRequest.appVersion) {
+        updateObject.rolloutPackage.appVersion = originalAppVersion;
       }
 
       const cacheableResponse: redis.CacheableResponse = {
@@ -94,13 +104,13 @@ function createResponseUsingStorage(
       errorUtils.sendMalformedRequestError(
         res,
         "An update check must include a valid deployment key - please check that your app has been " +
-          "configured correctly. To view available deployment keys, run 'code-push-standalone deployment ls <appName> -k'."
+        "configured correctly. To view available deployment keys, run 'code-push-standalone deployment ls <appName> -k'."
       );
     } else if (!validationUtils.isValidAppVersionField(updateRequest.appVersion)) {
       errorUtils.sendMalformedRequestError(
         res,
         "An update check must include a binary version that conforms to the semver standard (e.g. '1.0.0'). " +
-          "The binary version is normally inferred from the App Store/Play Store version configured with your app."
+        "The binary version is normally inferred from the App Store/Play Store version configured with your app."
       );
     } else {
       errorUtils.sendMalformedRequestError(
@@ -109,7 +119,7 @@ function createResponseUsingStorage(
       );
     }
 
-    return q<redis.CacheableResponse>(null);
+    return null;
   }
 }
 
@@ -122,13 +132,14 @@ export function getHealthRouter(config: AcquisitionConfig): express.Router {
     storage
       .checkHealth()
       .then(() => {
-        return redisManager.checkHealth();
+        // code-push-server-standalone does not use redis, so we need to return true
+        // It seems that microsoft use the RedisManager internally, but before they open-sourced it, they removed it
+        return true; // redisManager.checkHealth();
       })
       .then(() => {
         res.status(200).send("Healthy");
       })
       .catch((error: Error) => errorUtils.sendUnknownError(res, error, next))
-      .done();
   });
 
   return router;
@@ -196,8 +207,7 @@ export function getAcquisitionRouter(config: AcquisitionConfig): express.Router 
             throw redisError;
           }
         })
-        .catch((error: storageTypes.StorageError) => errorUtils.restErrorHandler(res, error, next))
-        .done();
+        .catch((error: storageTypes.StorageError) => errorUtils.restErrorHandler(res, error, next));
     };
   };
 
@@ -221,7 +231,7 @@ export function getAcquisitionRouter(config: AcquisitionConfig): express.Router 
     const sdkVersion: string = restHeaders.getSdkVersion(req);
     if (semver.valid(sdkVersion) && semver.gte(sdkVersion, METRICS_BREAKING_VERSION)) {
       // If previousDeploymentKey not provided, assume it is the same deployment key.
-      let redisUpdatePromise: q.Promise<void>;
+      let redisUpdatePromise: Promise<void>;
 
       if (req.body.label && req.body.status === redis.DEPLOYMENT_FAILED) {
         redisUpdatePromise = redisManager.incrementLabelStatusCount(deploymentKey, req.body.label, req.body.status);
@@ -242,8 +252,7 @@ export function getAcquisitionRouter(config: AcquisitionConfig): express.Router 
             redisManager.removeDeploymentKeyClientActiveLabel(previousDeploymentKey, clientUniqueId);
           }
         })
-        .catch((error: any) => errorUtils.sendUnknownError(res, error, next))
-        .done();
+        .catch((error: any) => errorUtils.sendUnknownError(res, error, next));
     } else {
       if (!clientUniqueId) {
         return errorUtils.sendMalformedRequestError(
@@ -268,8 +277,7 @@ export function getAcquisitionRouter(config: AcquisitionConfig): express.Router 
         .then(() => {
           res.sendStatus(200);
         })
-        .catch((error: any) => errorUtils.sendUnknownError(res, error, next))
-        .done();
+        .catch((error: any) => errorUtils.sendUnknownError(res, error, next));
     }
   };
 
@@ -287,7 +295,6 @@ export function getAcquisitionRouter(config: AcquisitionConfig): express.Router 
         res.sendStatus(200);
       })
       .catch((error: any) => errorUtils.sendUnknownError(res, error, next))
-      .done();
   };
 
   router.get("/updateCheck", updateCheck(false));
