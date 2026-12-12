@@ -67,9 +67,14 @@ export class PassportAuthentication {
         }
 
         this._storageInstance
-          .getAccountIdFromAccessKey(accessKey)
-          .then((accountId: string) => {
-            done(/*err*/ null, { id: accountId });
+          .getAccessKeyAuthInfo(accessKey)
+          .then((info: storage.AccessKeyAuthInfo) => {
+            // isSession and scopedAppIds are used by release gates and app-scoped keys. The raw
+            // key is kept (non-enumerable, so it isn't logged or serialized) to look up isSession
+            // for keys created before it was recorded.
+            const user: any = { id: info.accountId, isSession: info.isSession, scopedAppIds: info.scopedAppIds };
+            Object.defineProperty(user, "accessKey", { value: accessKey, enumerable: false });
+            done(/*err*/ null, user);
           })
           .catch((error: storage.StorageError): void => PassportAuthentication.storageErrorHandler(error, done));
       })

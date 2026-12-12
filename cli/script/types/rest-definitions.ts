@@ -13,11 +13,15 @@ export interface AccessKey extends AccessKeyBase {
   /*generated*/ createdTime?: number;
   expires: number;
   /*generated*/ isSession?: boolean;
+  // Names of the apps the key is limited to. Only present for keys limited to some apps.
+  apps?: string[];
 }
 
 /*in*/
 export interface AccessKeyRequest extends AccessKeyBase {
   ttl?: number;
+  // Limit the new key to these apps (by name).
+  apps?: string[];
 }
 
 /*out*/
@@ -124,6 +128,54 @@ export interface Deployment {
   /*generated key*/ key?: string;
   /*key*/ name: string;
   /*generated*/ package?: Package;
+  // Only present when turned on.
+  requirePromotion?: boolean;
+  requireAccessKey?: boolean;
+  autoDisable?: AutoDisableSettings;
+}
+
+/*inout*/
+export interface AutoDisableSettings {
+  failureRate: number;
+  minReports?: number;
+}
+
+/*in*/
+export interface DeploymentSettings {
+  requirePromotion?: boolean;
+  requireAccessKey?: boolean;
+  autoDisable?: AutoDisableSettings | null;
+}
+
+/*out*/
+export interface Webhook {
+  id: string;
+  url: string;
+  events: string[];
+  description?: string;
+  createdTime: number;
+  createdBy?: string;
+  // Only returned when the webhook is created.
+  secret?: string;
+}
+
+/*out*/
+export interface WebhookTestResult {
+  ok: boolean;
+  statusCode?: number;
+  error?: string;
+}
+
+/*out*/
+export interface AuditEntry {
+  time: number;
+  action: string;
+  actorEmail?: string;
+  accountId: string;
+  appName?: string;
+  deploymentName?: string;
+  label?: string;
+  details?: any;
 }
 
 /*out*/

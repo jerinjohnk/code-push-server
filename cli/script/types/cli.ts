@@ -36,6 +36,14 @@ export enum CommandType {
   sessionList,
   sessionRemove,
   whoami,
+  // Added later; kept at the end so the existing values don't change.
+  auditList,
+  collaboratorRole,
+  deploymentSettings,
+  webhookAdd,
+  webhookList,
+  webhookRemove,
+  webhookTest,
 }
 
 export interface ICommand {
@@ -45,6 +53,7 @@ export interface ICommand {
 export interface IAccessKeyAddCommand extends ICommand {
   name: string;
   ttl?: number;
+  apps?: string[];
 }
 
 export interface IAccessKeyPatchCommand extends ICommand {
@@ -88,6 +97,52 @@ export interface IAppTransferCommand extends ICommand {
 export interface ICollaboratorAddCommand extends ICommand {
   appName: string;
   email: string;
+  role?: string;
+}
+
+export interface ICollaboratorRoleCommand extends ICommand {
+  appName: string;
+  email: string;
+  role: string;
+}
+
+export interface IDeploymentSettingsCommand extends ICommand {
+  appName: string;
+  deploymentName: string;
+  requirePromotion?: boolean;
+  requireAccessKey?: boolean;
+  autoDisableRate?: number;
+  autoDisableMinReports?: number;
+  noAutoDisable?: boolean;
+  format: string;
+}
+
+export interface IWebhookAddCommand extends ICommand {
+  appName: string;
+  url: string;
+  events?: string[];
+  description?: string;
+}
+
+export interface IWebhookListCommand extends ICommand {
+  appName: string;
+  format: string;
+}
+
+export interface IWebhookRemoveCommand extends ICommand {
+  appName: string;
+  webhookId: string;
+}
+
+export interface IWebhookTestCommand extends ICommand {
+  appName: string;
+  webhookId: string;
+}
+
+export interface IAuditListCommand extends ICommand {
+  appName: string;
+  limit?: number;
+  format: string;
 }
 
 export interface ICollaboratorListCommand extends ICommand {
@@ -200,6 +255,7 @@ export interface IReleaseReactCommand extends IReleaseBaseCommand {
   outputDir?: string;
   config?: string;
   useHermes?: boolean;
+  disableHermes?: boolean;
   extraHermesFlags?: string[];
   podFile?: string;
   xcodeProjectFile?: string;

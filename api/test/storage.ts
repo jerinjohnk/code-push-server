@@ -1100,6 +1100,46 @@ function storageTests(StorageType: new (...args: any[]) => storageTypes.Storage,
       });
     }
 
+    it("concurrent commitPackage calls keep every release and get unique labels", () => {
+      const commitCount = 5;
+      const commits: Promise<storageTypes.Package>[] = [];
+      for (let i = 0; i < commitCount; i++) {
+        const storagePackage: storageTypes.Package = utils.makePackage();
+        storagePackage.blobUrl = blobUrl;
+        storagePackage.description = "concurrent " + i;
+        commits.push(storage.commitPackage(account.id, app.id, deployment.id, storagePackage));
+      }
+
+      return Promise.all(commits)
+        .then((committed: storageTypes.Package[]) => {
+          const labels: string[] = committed.map((appPackage: storageTypes.Package) => appPackage.label);
+          assert.equal(new Set(labels).size, commitCount, "labels must be unique: " + labels.join(","));
+          return storage.getPackageHistory(account.id, app.id, deployment.id);
+        })
+        .then((history: storageTypes.Package[]) => {
+          const descriptions: string[] = history.map((appPackage: storageTypes.Package) => appPackage.description).sort();
+          const expected: string[] = [];
+          for (let i = 0; i < commitCount; i++) {
+            expected.push("concurrent " + i);
+          }
+
+          assert.deepEqual(descriptions, expected);
+        });
+    });
+
+    it("commitPackage stores non-ASCII release notes intact", () => {
+      const storagePackage: storageTypes.Package = utils.makePackage();
+      storagePackage.blobUrl = blobUrl;
+      storagePackage.description = "Fix crash 🚀 — नमस्ते";
+
+      return storage
+        .commitPackage(account.id, app.id, deployment.id, storagePackage)
+        .then(() => storage.getPackageHistory(account.id, app.id, deployment.id))
+        .then((history: storageTypes.Package[]) => {
+          assert.equal(history[history.length - 1].description, storagePackage.description);
+        });
+    });
+
     it("commitPackage(...) will not modify the appPackage argument", () => {
       const storagePackage: storageTypes.Package = utils.makePackage();
 

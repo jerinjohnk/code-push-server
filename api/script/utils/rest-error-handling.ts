@@ -146,6 +146,7 @@ function storageErrorHandler(res: express.Response, error: storageTypes.StorageE
       sendNotFoundError(res, error.message);
       break;
     case storageTypes.ErrorCode.AlreadyExists:
+    case storageTypes.ErrorCode.Conflict:
       sendConflictError(res, error.message);
       break;
     case storageTypes.ErrorCode.TooLarge:

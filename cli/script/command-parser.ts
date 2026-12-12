@@ -47,10 +47,19 @@ function accessKeyAdd(commandName: string, yargs: yargs.Argv): void {
       "access-key " + commandName + ' "One time key" --ttl 5m',
       'Creates a new access key with the name "One time key", which expires in 5 minutes'
     )
+    .example(
+      "access-key " + commandName + ' "CI for MyApp" --apps MyApp-iOS,MyApp-Android',
+      'Creates a new access key that can only be used for the apps "MyApp-iOS" and "MyApp-Android"'
+    )
     .option("ttl", {
       default: "60d",
       demand: false,
       description: "Duration string which specifies the amount of time that the access key should remain valid for (e.g 5m, 60d, 1y)",
+      type: "string",
+    })
+    .option("apps", {
+      demand: false,
+      description: "Comma-separated list of app names the key is limited to (default: all your apps)",
       type: "string",
     });
 
@@ -200,6 +209,43 @@ function sessionRemove(commandName: string, yargs: yargs.Argv): void {
   addCommonConfiguration(yargs);
 }
 
+function webhookList(commandName: string, yargs: yargs.Argv): void {
+  isValidCommand = true;
+  yargs
+    .usage(USAGE_PREFIX + " webhook " + commandName + " <appName> [options]")
+    .demand(/*count*/ 1, /*max*/ 1) // Require exactly one non-option argument
+    .example("webhook " + commandName + " MyApp", 'Lists the webhooks of app "MyApp"')
+    .option("format", {
+      default: "table",
+      demand: false,
+      description: 'Output format ("json" or "table")',
+      type: "string",
+    });
+
+  addCommonConfiguration(yargs);
+}
+
+function webhookByIdCommand(commandName: string, verb: string, yargs: yargs.Argv): void {
+  isValidCommand = true;
+  yargs
+    .usage(USAGE_PREFIX + " webhook " + commandName + " <appName> <webhookId>")
+    .demand(/*count*/ 2, /*max*/ 2) // Require exactly two non-option arguments
+    .example("webhook " + commandName + " MyApp wh_1234abcd", verb + ' the webhook "wh_1234abcd" of app "MyApp"');
+
+  addCommonConfiguration(yargs);
+}
+
+function splitList(value: any): string[] {
+  if (!isDefined(value)) {
+    return undefined;
+  }
+
+  return String(value)
+    .split(",")
+    .map((item: string) => item.trim())
+    .filter((item: string) => item.length > 0);
+}
+
 function deploymentHistoryClear(commandName: string, yargs: yargs.Argv): void {
   isValidCommand = true;
   yargs
@@ -342,9 +388,24 @@ yargs
       .command("add", "Add a new collaborator to an app", (yargs: yargs.Argv): void => {
         isValidCommand = true;
         yargs
-          .usage(USAGE_PREFIX + " collaborator add <appName> <email>")
+          .usage(USAGE_PREFIX + " collaborator add <appName> <email> [--role Collaborator|Viewer]")
           .demand(/*count*/ 2, /*max*/ 2) // Require exactly two non-option arguments
-          .example("collaborator add MyApp foo@bar.com", 'Adds foo@bar.com as a collaborator to app "MyApp"');
+          .example("collaborator add MyApp foo@bar.com", 'Adds foo@bar.com as a collaborator to app "MyApp"')
+          .example("collaborator add MyApp foo@bar.com --role Viewer", 'Adds foo@bar.com to app "MyApp" with read-only access')
+          .option("role", {
+            demand: false,
+            description: 'Role to give: "Collaborator" (can release, the default) or "Viewer" (read-only)',
+            type: "string",
+          });
+
+        addCommonConfiguration(yargs);
+      })
+      .command("role", "Change the role of a collaborator", (yargs: yargs.Argv): void => {
+        isValidCommand = true;
+        yargs
+          .usage(USAGE_PREFIX + " collaborator role <appName> <email> <Collaborator|Viewer>")
+          .demand(/*count*/ 3, /*max*/ 3) // Require exactly three non-option arguments
+          .example("collaborator role MyApp foo@bar.com Viewer", 'Makes foo@bar.com a read-only member of app "MyApp"');
 
         addCommonConfiguration(yargs);
       })
@@ -407,6 +468,55 @@ yargs
       })
       .command("list", "List the deployments associated with an app", (yargs: yargs.Argv) => deploymentList("list", yargs))
       .command("ls", "List the deployments associated with an app", (yargs: yargs.Argv) => deploymentList("ls", yargs))
+      .command("settings", "View or change the release gates and auto-disable policy of a deployment", (yargs: yargs.Argv) => {
+        isValidCommand = true;
+        yargs
+          .usage(USAGE_PREFIX + " deployment settings <appName> <deploymentName> [options]")
+          .demand(/*count*/ 2, /*max*/ 2) // Require exactly two non-option arguments
+          .example("deployment settings MyApp Production", 'Shows the settings of deployment "Production"')
+          .example(
+            "deployment settings MyApp Production --requirePromotion --requireAccessKey",
+            'Only allows promoted releases, made with an access key (not a login session), on "Production"'
+          )
+          .example(
+            "deployment settings MyApp Production --autoDisableRate 20 --autoDisableMinReports 100",
+            "Disables the latest release when 20% of at least 100 reported installs fail (needs Redis on the server)"
+          )
+          .example("deployment settings MyApp Production --noAutoDisable", "Turns auto-disable off")
+          .option("requirePromotion", {
+            demand: false,
+            description: "Only accept releases promoted from another deployment (use --no-requirePromotion to turn off)",
+            type: "boolean",
+          })
+          .option("requireAccessKey", {
+            demand: false,
+            description: "Only accept release changes made with an access key, not a login session (use --no-requireAccessKey to turn off)",
+            type: "boolean",
+          })
+          .option("autoDisableRate", {
+            demand: false,
+            description: "Disable the latest release when this percentage of installs fail",
+            type: "number",
+          })
+          .option("autoDisableMinReports", {
+            demand: false,
+            description: "Minimum number of install reports before auto-disable judges a release (default 50)",
+            type: "number",
+          })
+          .option("noAutoDisable", {
+            demand: false,
+            description: "Turn auto-disable off",
+            type: "boolean",
+          })
+          .option("format", {
+            default: "table",
+            demand: false,
+            description: 'Output format ("json" or "table")',
+            type: "string",
+          });
+
+        addCommonConfiguration(yargs);
+      })
       .command("history", "Display the release history for a deployment", (yargs: yargs.Argv) => deploymentHistory("history", yargs))
       .command("h", "Display the release history for a deployment", (yargs: yargs.Argv) => deploymentHistory("h", yargs))
       .check((argv: any, aliases: { [aliases: string]: string }): any => isValidCommand); // Report unrecognized, non-hyphenated command category.
@@ -790,6 +900,12 @@ yargs
         description: "Enable hermes and bypass automatic checks",
         type: "boolean",
       })
+      .option("disableHermes", {
+        default: false,
+        demand: false,
+        description: "Release plain JavaScript without running the Hermes compiler, skipping automatic Hermes detection",
+        type: "boolean",
+      })
       .option("podFile", {
         alias: "pod",
         default: null,
@@ -874,6 +990,67 @@ yargs
 
     addCommonConfiguration(yargs);
   })
+  .command("webhook", "View and manage the webhooks of an app", (yargs: yargs.Argv) => {
+    isValidCommandCategory = true;
+    yargs
+      .usage(USAGE_PREFIX + " webhook <command>")
+      .demand(/*count*/ 2, /*max*/ 2) // Require exactly two non-option arguments.
+      .command("add", "Add a webhook that is called when releases change", (yargs: yargs.Argv): void => {
+        isValidCommand = true;
+        yargs
+          .usage(USAGE_PREFIX + " webhook add <appName> <url> [options]")
+          .demand(/*count*/ 2, /*max*/ 2) // Require exactly two non-option arguments
+          .example("webhook add MyApp https://example.com/codepush", "Calls the URL for every release event of app MyApp")
+          .example(
+            "webhook add MyApp https://example.com/codepush --events release.created,release.rolled_back",
+            "Calls the URL for new releases and rollbacks only"
+          )
+          .option("events", {
+            demand: false,
+            description:
+              "Comma-separated events: release.created, release.promoted, release.rolled_back, release.updated, release.auto_disabled (default: all)",
+            type: "string",
+          })
+          .option("description", {
+            demand: false,
+            description: "A note to remember what the webhook is for",
+            type: "string",
+          });
+
+        addCommonConfiguration(yargs);
+      })
+      .command("list", "List the webhooks of an app", (yargs: yargs.Argv) => webhookList("list", yargs))
+      .command("ls", "List the webhooks of an app", (yargs: yargs.Argv) => webhookList("ls", yargs))
+      .command("remove", "Remove a webhook", (yargs: yargs.Argv) => webhookByIdCommand("remove", "Removes", yargs))
+      .command("rm", "Remove a webhook", (yargs: yargs.Argv) => webhookByIdCommand("rm", "Removes", yargs))
+      .command("test", "Send a test event to a webhook", (yargs: yargs.Argv) => webhookByIdCommand("test", "Sends a test event to", yargs))
+      .check((argv: any, aliases: { [aliases: string]: string }): any => isValidCommand); // Report unrecognized, non-hyphenated command category.
+
+    addCommonConfiguration(yargs);
+  })
+  .command("audit", "Show who changed what in an app (releases, deployments, collaborators)", (yargs: yargs.Argv) => {
+    isValidCommandCategory = true;
+    isValidCommand = true;
+    yargs
+      .usage(USAGE_PREFIX + " audit <appName> [options]")
+      .demand(/*count*/ 1, /*max*/ 1) // Require exactly one non-option argument
+      .example("audit MyApp", 'Shows the latest 50 changes to app "MyApp"')
+      .example("audit MyApp --limit 200 --format json", "Shows the latest 200 changes in JSON format")
+      .option("limit", {
+        default: 50,
+        demand: false,
+        description: "Number of entries to show (at most 500)",
+        type: "number",
+      })
+      .option("format", {
+        default: "table",
+        demand: false,
+        description: 'Output format ("json" or "table")',
+        type: "string",
+      });
+
+    addCommonConfiguration(yargs);
+  })
   .command("whoami", "Display the account info for the current login session", (yargs: yargs.Argv) => {
     isValidCommandCategory = true;
     isValidCommand = true;
@@ -912,6 +1089,11 @@ export function createCommand(): cli.ICommand {
               const ttlOption: string = argv["ttl"] as any;
               if (isDefined(ttlOption)) {
                 accessKeyAddCmd.ttl = parseDurationMilliseconds(ttlOption);
+              }
+
+              const apps: string[] = splitList(argv["apps"]);
+              if (apps && apps.length) {
+                accessKeyAddCmd.apps = apps;
               }
             }
             break;
@@ -1010,6 +1192,19 @@ export function createCommand(): cli.ICommand {
 
               (<cli.ICollaboratorAddCommand>cmd).appName = arg2;
               (<cli.ICollaboratorAddCommand>cmd).email = arg3;
+              if (isDefined(argv["role"])) {
+                (<cli.ICollaboratorAddCommand>cmd).role = argv["role"] as any;
+              }
+            }
+            break;
+
+          case "role":
+            if (arg2 && arg3 && arg4) {
+              cmd = { type: cli.CommandType.collaboratorRole };
+
+              (<cli.ICollaboratorRoleCommand>cmd).appName = arg2;
+              (<cli.ICollaboratorRoleCommand>cmd).email = arg3;
+              (<cli.ICollaboratorRoleCommand>cmd).role = arg4;
             }
             break;
 
@@ -1093,6 +1288,23 @@ export function createCommand(): cli.ICommand {
 
               deploymentRemoveCommand.appName = arg2;
               deploymentRemoveCommand.deploymentName = arg3;
+            }
+            break;
+
+          case "settings":
+            if (arg2 && arg3) {
+              cmd = { type: cli.CommandType.deploymentSettings };
+
+              const deploymentSettingsCommand = <cli.IDeploymentSettingsCommand>cmd;
+
+              deploymentSettingsCommand.appName = arg2;
+              deploymentSettingsCommand.deploymentName = arg3;
+              deploymentSettingsCommand.requirePromotion = argv["requirePromotion"] as any;
+              deploymentSettingsCommand.requireAccessKey = argv["requireAccessKey"] as any;
+              deploymentSettingsCommand.autoDisableRate = argv["autoDisableRate"] as any;
+              deploymentSettingsCommand.autoDisableMinReports = argv["autoDisableMinReports"] as any;
+              deploymentSettingsCommand.noAutoDisable = argv["noAutoDisable"] as any;
+              deploymentSettingsCommand.format = argv["format"] as any;
             }
             break;
 
@@ -1232,6 +1444,7 @@ export function createCommand(): cli.ICommand {
           releaseReactCommand.sourcemapOutput = argv["sourcemapOutput"] as any;
           releaseReactCommand.outputDir = argv["outputDir"] as any;
           releaseReactCommand.useHermes = argv["useHermes"] as any;
+          releaseReactCommand.disableHermes = argv["disableHermes"] as any;
           releaseReactCommand.extraHermesFlags = argv["extraHermesFlags"] as any;
           releaseReactCommand.podFile = argv["podFile"] as any;
           releaseReactCommand.privateKeyPath = argv["privateKeyPath"] as any;
@@ -1270,6 +1483,53 @@ export function createCommand(): cli.ICommand {
               (<cli.ISessionRemoveCommand>cmd).machineName = arg2;
             }
             break;
+        }
+        break;
+
+      case "webhook":
+        switch (arg1) {
+          case "add":
+            if (arg2 && arg3) {
+              cmd = { type: cli.CommandType.webhookAdd };
+
+              const webhookAddCommand = <cli.IWebhookAddCommand>cmd;
+              webhookAddCommand.appName = arg2;
+              webhookAddCommand.url = arg3;
+              webhookAddCommand.events = splitList(argv["events"]);
+              webhookAddCommand.description = argv["description"] as any;
+            }
+            break;
+
+          case "list":
+          case "ls":
+            if (arg2) {
+              cmd = { type: cli.CommandType.webhookList };
+
+              (<cli.IWebhookListCommand>cmd).appName = arg2;
+              (<cli.IWebhookListCommand>cmd).format = argv["format"] as any;
+            }
+            break;
+
+          case "remove":
+          case "rm":
+          case "test":
+            if (arg2 && arg3) {
+              cmd = { type: arg1 === "test" ? cli.CommandType.webhookTest : cli.CommandType.webhookRemove };
+
+              (<cli.IWebhookRemoveCommand>cmd).appName = arg2;
+              (<cli.IWebhookRemoveCommand>cmd).webhookId = arg3;
+            }
+            break;
+        }
+        break;
+
+      case "audit":
+        if (arg1) {
+          cmd = { type: cli.CommandType.auditList };
+
+          (<cli.IAuditListCommand>cmd).appName = arg1;
+          (<cli.IAuditListCommand>cmd).limit = argv["limit"] as any;
+          (<cli.IAuditListCommand>cmd).format = argv["format"] as any;
         }
         break;
 

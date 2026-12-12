@@ -13,11 +13,15 @@ export interface AccessKey extends AccessKeyBase {
   /*generated*/ createdTime?: number;
   expires: number;
   /*generated*/ isSession?: boolean;
+  // Names of the apps the key is limited to. Only present for keys limited to some apps.
+  apps?: string[];
 }
 
 /*in*/
 export interface AccessKeyRequest extends AccessKeyBase {
   ttl?: number;
+  // Limit the new key to these apps (by name). Only on creation.
+  apps?: string[];
 }
 
 /*out*/
@@ -124,6 +128,18 @@ export interface Deployment {
   /*generated key*/ key?: string;
   /*key*/ name: string;
   /*generated*/ package?: Package;
+  // Only present when turned on.
+  requirePromotion?: boolean;
+  requireAccessKey?: boolean;
+  autoDisable?: AutoDisableSettings;
+}
+
+/*inout*/
+export interface AutoDisableSettings {
+  // Fraction of failed installs (0 < failureRate <= 1) at which the latest release is disabled.
+  failureRate: number;
+  // Minimum number of install reports before judging (default 50).
+  minReports?: number;
 }
 
 /*out*/

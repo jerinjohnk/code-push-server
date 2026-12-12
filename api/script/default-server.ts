@@ -3,7 +3,6 @@
 
 import * as api from "./api";
 import { AzureStorage } from "./storage/azure-storage";
-import { fileUploadMiddleware } from "./file-upload-manager";
 import { RedisManager } from "./redis-manager";
 import { Storage } from "./storage/storage";
 import { Response } from "express";
@@ -166,7 +165,7 @@ export function start(done: (err?: any, server?: express.Express, storage?: Stor
         } else {
           app.use(auth.router());
         }
-        app.use(auth.authenticate, fileUploadMiddleware, api.management({ storage: storage, redisManager: redisManager }));
+        app.use(auth.authenticate, api.management({ storage: storage, redisManager: redisManager }));
       } else {
         app.use(auth.legacyRouter());
       }

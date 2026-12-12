@@ -12,6 +12,7 @@ export enum ErrorCode {
   TooLarge = 3,
   Expired = 4,
   Invalid = 5,
+  Conflict = 6,
   Other = 99,
 }
 
@@ -25,6 +26,16 @@ export module ReleaseMethod {
 export module Permissions {
   export const Owner = "Owner";
   export const Collaborator = "Collaborator";
+  // Read-only access: can view the app, its deployments, history and metrics, but change nothing.
+  export const Viewer = "Viewer";
+
+  const RANK: { [permission: string]: number } = { Owner: 3, Collaborator: 2, Viewer: 1 };
+
+  /** True if `permission` grants at least what `requiredPermission` grants. Unknown values grant nothing. */
+  export function satisfies(permission: string, requiredPermission: string): boolean {
+    const rank: number = RANK[permission] || 0;
+    return rank > 0 && rank >= (RANK[requiredPermission] || Number.MAX_SAFE_INTEGER);
+  }
 }
 
 export interface StorageError extends error.CodePushError {
@@ -67,6 +78,15 @@ export interface Deployment {
   name: string;
   key: string;
   package?: Package;
+  // Release gates (unset = off).
+  // Only accept releases promoted from another deployment, not direct uploads.
+  requirePromotion?: boolean;
+  // Only accept release changes made with an access key, not a login session.
+  requireAccessKey?: boolean;
+  // Auto-disable the latest release when this fraction of installs fails (unset = off).
+  autoDisableFailureRate?: number;
+  // Minimum number of install reports before auto-disable judges a release.
+  autoDisableMinReports?: number;
 }
 
 export interface DeploymentInfo {
@@ -102,6 +122,17 @@ export interface Package {
   uploadTime: number;
 }
 
+/**
+ * A record in the extension table, used by features added on top of the original data model
+ * (audit log, webhooks, idempotency records). data is stored as a JSON string.
+ */
+export interface ExtensionRecord {
+  partitionKey: string;
+  rowKey: string;
+  data: any;
+  /*generated*/ etag?: string;
+}
+
 export interface AccessKey {
   createdBy: string;
   createdTime: number;
@@ -111,6 +142,17 @@ export interface AccessKey {
   /*generated*/ id?: string;
   /*generated*/ isSession?: boolean;
   name: string;
+  // JSON array of app ids the key is limited to; unset = all of the account's apps.
+  appScope?: string;
+}
+
+/** What the server learns about an access key when it authenticates a request. */
+export interface AccessKeyAuthInfo {
+  accountId: string;
+  // Unknown (undefined) for keys created before this was recorded.
+  isSession?: boolean;
+  // App ids the key is limited to; undefined = all apps.
+  scopedAppIds?: string[];
 }
 
 /**
@@ -130,6 +172,12 @@ export interface Storage {
   getAccount(accountId: string): Promise<Account>;
   getAccountByEmail(email: string): Promise<Account>;
   getAccountIdFromAccessKey(accessKey: string): Promise<string>;
+  /**
+   * Like getAccountIdFromAccessKey, plus what the server knows about the key. With
+   * resolveSessionFlag, isSession is also looked up for keys created before it was recorded
+   * (one more storage query, so only ask when it is needed).
+   */
+  getAccessKeyAuthInfo(accessKey: string, resolveSessionFlag?: boolean): Promise<AccessKeyAuthInfo>;
   updateAccount(email: string, updates: Account): Promise<void>;
 
   addApp(accountId: string, app: App): Promise<App>;
@@ -139,7 +187,8 @@ export interface Storage {
   transferApp(accountId: string, appId: string, email: string): Promise<void>;
   updateApp(accountId: string, app: App): Promise<void>;
 
-  addCollaborator(accountId: string, appId: string, email: string): Promise<void>;
+  addCollaborator(accountId: string, appId: string, email: string, permission?: string): Promise<void>;
+  updateCollaboratorPermission(accountId: string, appId: string, email: string, permission: string): Promise<void>;
   getCollaborators(accountId: string, appId: string): Promise<CollaboratorMap>;
   removeCollaborator(accountId: string, appId: string, email: string): Promise<void>;
 
@@ -155,6 +204,25 @@ export interface Storage {
   getPackageHistoryFromDeploymentKey(deploymentKey: string): Promise<Package[]>;
   getPackageHistory(accountId: string, appId: string, deploymentId: string): Promise<Package[]>;
   updatePackageHistory(accountId: string, appId: string, deploymentId: string, history: Package[]): Promise<void>;
+
+  /**
+   * Run a read-modify-write of a deployment's package history while holding a per-deployment
+   * lock, so concurrent release operations (also on other server instances) can't overwrite
+   * each other. commitPackage and clearPackageHistory take the lock themselves; callers of
+   * getPackageHistory + updatePackageHistory must wrap both calls in this. Not re-entrant.
+   */
+  withPackageHistoryLock<T>(deploymentId: string, operation: () => Promise<T>): Promise<T>;
+
+  /** Insert a new extension record. Rejects with AlreadyExists if it exists. */
+  insertExtensionRecord(partitionKey: string, rowKey: string, data: any): Promise<void>;
+  /** Get an extension record, or null if it does not exist. */
+  getExtensionRecord(partitionKey: string, rowKey: string): Promise<ExtensionRecord>;
+  /** Replace an extension record. With etag, rejects with Conflict if it changed since it was read. */
+  updateExtensionRecord(partitionKey: string, rowKey: string, data: any, etag?: string): Promise<void>;
+  /** Delete an extension record. Does nothing if it does not exist. */
+  deleteExtensionRecord(partitionKey: string, rowKey: string): Promise<void>;
+  /** List the records in a partition in row key order, at most limit of them. */
+  listExtensionRecords(partitionKey: string, limit: number): Promise<ExtensionRecord[]>;
 
   addBlob(blobId: string, addstream: stream.Readable, streamLength: number): Promise<string>;
   getBlobUrl(blobId: string): Promise<string>;

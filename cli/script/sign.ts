@@ -1,3 +1,4 @@
+import * as crypto from "crypto";
 import * as fs from "fs/promises";
 import * as hashUtils from "./hash-utils";
 import * as path from "path";
@@ -25,13 +26,27 @@ export default async function sign(privateKeyPath: string, updateContentsPath: s
     return Promise.reject(new Error(`The path specified for the signing key ("${privateKeyPath}") was not valid.`));
   }
 
+  // The mobile SDKs verify RS256 signatures, so the key must be an RSA private key.
+  let keyType: string;
+  try {
+    keyType = crypto.createPrivateKey(privateKey).asymmetricKeyType;
+  } catch (err) {
+    return Promise.reject(new Error("The specified signing key file was not valid"));
+  }
+
+  if (keyType !== "rsa") {
+    return Promise.reject(
+      new Error(`The signing key must be an RSA private key (found "${keyType || "unknown"}"). CodePush signatures use RS256.`)
+    );
+  }
+
   // If releasing a single file, copy the file to a temporary 'CodePush' directory in which to publish the release
   try {
     if (!isDirectory(updateContentsPath)) {
       updateContentsPath = copyFileToTmpDir(updateContentsPath);
     }
   } catch (error) {
-    Promise.reject(error);
+    return Promise.reject(error);
   }
 
   const signatureFilePath: string = path.join(updateContentsPath, METADATA_FILE_NAME);
@@ -53,7 +68,8 @@ export default async function sign(privateKeyPath: string, updateContentsPath: s
 
   if (prevSignatureExists) {
     console.log(`Deleting previous release signature at ${signatureFilePath}`);
-    await fs.rmdir(signatureFilePath);
+    // The signature is a file, so rmdir would fail with ENOTDIR.
+    await fs.unlink(signatureFilePath);
   }
 
   const hash: string = await hashUtils.generatePackageHashFromDirectory(updateContentsPath, path.join(updateContentsPath, ".."));
@@ -66,6 +82,7 @@ export default async function sign(privateKeyPath: string, updateContentsPath: s
     jwt.sign(claims, privateKey, { algorithm: "RS256" }, async (err: Error, signedJwt: string) => {
       if (err) {
         reject(new Error("The specified signing key file was not valid"));
+        return;
       }
 
       try {

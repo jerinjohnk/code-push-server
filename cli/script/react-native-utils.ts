@@ -15,6 +15,75 @@ function formatProcessOutput(label: string, output: string): string {
   return trimmedOutput ? `\n${label}:\n${trimmedOutput}` : "";
 }
 
+/**
+ * hermesc arguments: only the caller's flags, as before. No optimization level is added here:
+ * apps choose it with --extra-hermes-flags (some ship iOS without -O on purpose).
+ */
+export function getHermesArgs(bundleName: string, outputFolder: string, sourcemapOutput: string, extraHermesFlags: string[]): string[] {
+  const hermesExtraFlags: string[] = extraHermesFlags || [];
+  const args: string[] = ["-emit-binary", "-out", path.join(outputFolder, bundleName + ".hbc"), path.join(outputFolder, bundleName)];
+
+  args.push(...hermesExtraFlags);
+
+  // hermesc refuses -output-source-map given twice.
+  if (sourcemapOutput && hermesExtraFlags.indexOf("-output-source-map") === -1) {
+    args.push("-output-source-map");
+  }
+
+  return args;
+}
+
+const SOURCE_MAP_DEBUG_ID_KEYS: string[] = ["debugId", "debug_id"];
+
+/** debugId fields of a source map (used by crash reporters to match maps), or {} if none. */
+export function readSourceMapDebugIdFields(sourcemapPath: string): { [key: string]: string } {
+  const fields: { [key: string]: string } = {};
+  let raw: string;
+  try {
+    raw = fs.readFileSync(sourcemapPath, "utf-8");
+  } catch (error) {
+    return fields;
+  }
+
+  // Cheap check before parsing: maps can be very large and most have no debug id.
+  if (raw.indexOf("debugId") === -1 && raw.indexOf("debug_id") === -1) {
+    return fields;
+  }
+
+  try {
+    const parsed: any = JSON.parse(raw);
+    for (const key of SOURCE_MAP_DEBUG_ID_KEYS) {
+      if (parsed && typeof parsed[key] === "string") {
+        fields[key] = parsed[key];
+      }
+    }
+  } catch (error) {
+    // Not JSON: nothing to keep.
+  }
+
+  return fields;
+}
+
+/** Put debugId fields back into a source map that lost them (compose-source-maps drops them). */
+export function restoreSourceMapDebugIdFields(sourcemapPath: string, fields: { [key: string]: string }): void {
+  if (!Object.keys(fields).length) {
+    return;
+  }
+
+  const parsed: any = JSON.parse(fs.readFileSync(sourcemapPath, "utf-8"));
+  let changed: boolean = false;
+  for (const key of Object.keys(fields)) {
+    if (parsed[key] === undefined) {
+      parsed[key] = fields[key];
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    fs.writeFileSync(sourcemapPath, JSON.stringify(parsed));
+  }
+}
+
 export async function runHermesEmitBinaryCommand(
     bundleName: string,
     outputFolder: string,
@@ -22,20 +91,7 @@ export async function runHermesEmitBinaryCommand(
     extraHermesFlags: string[],
     gradleFile: string
 ): Promise<void> {
-  const hermesArgs: string[] = [];
-  const hermesExtraFlags = extraHermesFlags || [];
-
-  Array.prototype.push.apply(hermesArgs, [
-    "-emit-binary",
-    "-out",
-    path.join(outputFolder, bundleName + ".hbc"),
-    path.join(outputFolder, bundleName),
-    ...hermesExtraFlags,
-  ]);
-
-  if (sourcemapOutput) {
-    hermesArgs.push("-output-source-map");
-  }
+  const hermesArgs: string[] = getHermesArgs(bundleName, outputFolder, sourcemapOutput, extraHermesFlags);
 
   const hermesCommand = await getHermesCommand(gradleFile);
   const hermesProcess = childProcess.spawn(hermesCommand, hermesArgs);
@@ -44,6 +100,10 @@ export async function runHermesEmitBinaryCommand(
   let hermesStderr = "";
 
   return new Promise<void>((resolve, reject) => {
+    hermesProcess.on("error", (error: Error) => {
+      reject(new Error(`Could not run the Hermes compiler "${hermesCommand}": ${error.message}`));
+    });
+
     hermesProcess.stdout.on("data", (data: Buffer) => {
       hermesStdout += data.toString();
     });
@@ -71,11 +131,13 @@ export async function runHermesEmitBinaryCommand(
         if (err) {
           console.error(err);
           reject(new Error(`Copying file ${source} to ${destination} failed. "hermes" previously exited with code ${exitCode}.`));
+          return;
         }
         fs.unlink(source, (err) => {
           if (err) {
             console.error(err);
             reject(err);
+            return;
           }
           resolve(null as void);
         });
@@ -97,7 +159,10 @@ export async function runHermesEmitBinaryCommand(
       throw new Error(`sourcemap file ${jsCompilerSourceMapFile} is not found`);
     }
 
-    return new Promise((resolve, reject) => {
+    // compose-source-maps drops the packager map's debugId; keep it for crash symbolication.
+    const debugIdFields = readSourceMapDebugIdFields(sourcemapOutput);
+
+    return new Promise<void>((resolve, reject) => {
       const composeSourceMapsArgs = [composeSourceMapsPath, sourcemapOutput, jsCompilerSourceMapFile, "-o", sourcemapOutput];
 
       // https://github.com/facebook/react-native/blob/master/react.gradle#L211
@@ -117,6 +182,13 @@ export async function runHermesEmitBinaryCommand(
       composeSourceMapsProcess.on("close", (exitCode: number, signal: string) => {
         if (exitCode !== 0) {
           reject(new Error(`"compose-source-maps" command failed (exitCode=${exitCode}, signal=${signal}).`));
+          return;
+        }
+
+        try {
+          restoreSourceMapDebugIdFields(sourcemapOutput, debugIdFields);
+        } catch (error) {
+          console.warn(`Could not keep the source map's debugId; crash symbolication may not work for this release (${error.message}).`);
         }
 
         // Delete the HBC sourceMap, otherwise it will be included in 'code-push' bundle as well
@@ -124,6 +196,7 @@ export async function runHermesEmitBinaryCommand(
           if (err) {
             console.error(err);
             reject(err);
+            return;
           }
 
           resolve(null);
@@ -133,13 +206,19 @@ export async function runHermesEmitBinaryCommand(
   });
 }
 
-function getBuildGradlePath(gradleFile: string): string {
+/**
+ * The app module's Gradle file: the given file, or build.gradle (else build.gradle.kts) in the given
+ * folder (default android/app).
+ */
+export function getBuildGradlePath(gradleFile: string): string {
   let buildGradlePath: string = path.join("android", "app");
   if (gradleFile) {
     buildGradlePath = gradleFile;
   }
-  if (fs.lstatSync(buildGradlePath).isDirectory()) {
-    buildGradlePath = path.join(buildGradlePath, "build.gradle");
+  if (directoryExistsSync(buildGradlePath)) {
+    const groovyFile: string = path.join(buildGradlePath, "build.gradle");
+    const kotlinFile: string = path.join(buildGradlePath, "build.gradle.kts");
+    buildGradlePath = fileDoesNotExistOrIsDirectory(groovyFile) && !fileDoesNotExistOrIsDirectory(kotlinFile) ? kotlinFile : groovyFile;
   }
 
   if (fileDoesNotExistOrIsDirectory(buildGradlePath)) {
@@ -149,12 +228,107 @@ function getBuildGradlePath(gradleFile: string): string {
   return buildGradlePath;
 }
 
+export function isKotlinGradleFile(buildGradlePath: string): boolean {
+  return /\.kts$/i.test(buildGradlePath);
+}
+
 function parseBuildGradleFile(gradleFile: string) {
   const buildGradlePath = getBuildGradlePath(gradleFile);
+
+  // The Groovy parser can't read Kotlin DSL files; they have no legacy project.ext.react block.
+  if (isKotlinGradleFile(buildGradlePath)) {
+    return Promise.resolve({});
+  }
 
   return g2js.parseFile(buildGradlePath).catch(() => {
     throw new Error(`Unable to parse the "${buildGradlePath}" file. Please ensure it is a well-formed Gradle file.`);
   });
+}
+
+/**
+ * Read a static value set in android { defaultConfig { ... } } of a Kotlin DSL (or Groovy) Gradle
+ * file, e.g. versionName = "1.2.3" or versionName("1.2.3"). Returns the literal string, the
+ * expression text for a non-literal value, or null if it isn't set there.
+ */
+export function readGradleDefaultConfigValue(content: string, property: string): string {
+  const withoutComments: string = content.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'])\/\/[^\n]*/g, "$1");
+  const blockContent = (source: string, name: string): string => {
+    const match: RegExpExecArray = new RegExp(`(^|[^\\w.])${name}\\s*\\{`).exec(source);
+    if (!match) {
+      return null;
+    }
+
+    let depth: number = 1;
+    const start: number = match.index + match[0].length;
+    for (let i = start; i < source.length; i++) {
+      if (source[i] === "{") depth++;
+      if (source[i] === "}" && --depth === 0) return source.slice(start, i);
+    }
+
+    return null;
+  };
+
+  const android: string = blockContent(withoutComments, "android");
+  const defaultConfig: string = android && blockContent(android, "defaultConfig");
+  if (!defaultConfig) {
+    return null;
+  }
+
+  // Only statements directly in defaultConfig (not nested blocks).
+  let direct: string = "";
+  let depth: number = 0;
+  for (const character of defaultConfig) {
+    if (character === "{") depth++;
+    if (depth === 0) direct += character;
+    if (character === "}") depth--;
+  }
+
+  // versionName = value, versionName(value) or (Groovy) versionName value, to the end of the statement.
+  const valueMatch: RegExpExecArray = new RegExp(`(?:^|[\\s;])${property}\\s*(=|\\(|\\s)\\s*([^\\n;]+)`).exec(direct);
+  if (!valueMatch) {
+    return null;
+  }
+
+  let raw: string = valueMatch[2].trim();
+  if (valueMatch[1] === "(") {
+    raw = raw.replace(/\)\s*$/, "").trim();
+  }
+
+  const literal: RegExpMatchArray = raw.match(/^"([^"$\\]*)"$|^'([^'\\]*)'$/);
+  return literal ? (literal[1] !== undefined ? literal[1] : literal[2]) : raw;
+}
+
+/**
+ * gradle.properties files to look in for a property, nearest first: the module folder, then each
+ * parent up to the Gradle root (the folder with settings.gradle[.kts]), plus the usual android/
+ * locations.
+ */
+export function getGradlePropertiesCandidates(buildGradlePath: string): string[] {
+  const candidates: string[] = [];
+  const projectRoot: string = path.resolve(process.cwd());
+  let directory: string = path.resolve(path.dirname(buildGradlePath));
+  for (let i = 0; i < 10; i++) {
+    candidates.push(path.join(directory, "gradle.properties"));
+    if (fs.existsSync(path.join(directory, "settings.gradle")) || fs.existsSync(path.join(directory, "settings.gradle.kts"))) {
+      break;
+    }
+
+    // Never look outside the project folder.
+    const parent: string = path.dirname(directory);
+    if (parent === directory || directory === projectRoot || path.relative(projectRoot, parent).startsWith("..")) {
+      break;
+    }
+
+    directory = parent;
+  }
+
+  for (const known of [path.join("android", "app", "gradle.properties"), path.join("android", "gradle.properties")]) {
+    if (candidates.indexOf(path.resolve(known)) === -1) {
+      candidates.push(path.resolve(known));
+    }
+  }
+
+  return candidates;
 }
 
 async function getHermesCommandFromGradle(gradleFile: string): Promise<string> {
@@ -172,6 +346,24 @@ async function getHermesCommandFromGradle(gradleFile: string): Promise<string> {
 function getAndroidGradlePropertiesPath(gradleFile: string): string {
   const buildGradlePath = getBuildGradlePath(gradleFile);
   return path.join(path.dirname(path.dirname(buildGradlePath)), "gradle.properties");
+}
+
+/** hermesEnabled from the nearest gradle.properties that sets it (see getGradlePropertiesCandidates). */
+function findGradleHermesProperty(gradleFile: string): string {
+  // The Android project's gradle.properties (next to the app module) first, as before.
+  const primary: string = getGradleProperty(getAndroidGradlePropertiesPath(gradleFile), "hermesEnabled");
+  if (primary !== null) {
+    return primary;
+  }
+
+  for (const candidate of getGradlePropertiesCandidates(getBuildGradlePath(gradleFile))) {
+    const value: string = getGradleProperty(candidate, "hermesEnabled");
+    if (value !== null) {
+      return value;
+    }
+  }
+
+  return null;
 }
 
 function getGradleProperty(gradlePropertiesPath: string, propertyName: string): string {
@@ -200,6 +392,12 @@ function getReactNativeMajorMinorVersion(): string {
   return reactNativeVersion && reactNativeVersion.version;
 }
 
+/** Whether the project's react-native is at least `version` (false if the version is unknown). */
+function isReactNativeAtLeast(version: string): boolean {
+  const current: string = getReactNativeMajorMinorVersion();
+  return !!current && compare(current, version) >= 0;
+}
+
 export function getAndroidHermesEnabled(gradleFile: string): Promise<boolean> {
   return parseBuildGradleFile(gradleFile).then((buildGradle: any) => {
     const legacyHermesFlag = Array.from(buildGradle["project.ext.react"] || []).find((line: string) =>
@@ -209,13 +407,12 @@ export function getAndroidHermesEnabled(gradleFile: string): Promise<boolean> {
       return /^enableHermes\s{0,}:\s{0,}true/.test(legacyHermesFlag as string);
     }
 
-    const gradlePropertiesPath = getAndroidGradlePropertiesPath(gradleFile);
-    const hermesEnabledProperty = getGradleProperty(gradlePropertiesPath, "hermesEnabled");
+    const hermesEnabledProperty = findGradleHermesProperty(gradleFile);
     if (hermesEnabledProperty !== null) {
       return hermesEnabledProperty.toLowerCase() === "true";
     }
 
-    return compare(getReactNativeMajorMinorVersion(), "0.84.0") >= 0;
+    return isReactNativeAtLeast("0.84.0");
   });
 }
 
@@ -234,12 +431,11 @@ export function getiOSHermesEnabled(podFile: string): boolean {
     throw new Error(`Unable to find Podfile file "${defaultPodPaths[0]}" or "${defaultPodPaths[1]}".`);
   }
 
-  try {
-    const podFileContents = fs.readFileSync(podPath).toString();
-    return /([^#\n]*:?hermes_enabled(\s+|\n+)?(=>|:)(\s+|\n+)?true)/.test(podFileContents);
-  } catch (error) {
-    throw error;
-  }
+  // Only a literal `hermes_enabled => true` turns Hermes on, exactly as earlier CLI versions did.
+  // Apps whose Podfile computes the flag (Expo's `podfile_properties[...]` form) keep getting
+  // plain JS unless --useHermes is passed, so an upgrade never changes what a release ships.
+  const podFileContents = fs.readFileSync(podPath).toString();
+  return /([^#\n]*:?hermes_enabled(\s+|\n+)?(=>|:)(\s+|\n+)?true)/.test(podFileContents);
 }
 
 function getHermesOSBin(): string {
@@ -257,7 +453,8 @@ function getHermesOSBin(): string {
 }
 
 function getHermesOSExe(): string {
-  const react63orAbove = compare(coerce(getReactNativeVersion()).version, "0.63.0") !== -1;
+  // Unknown version: assume a current react-native ("hermesc").
+  const react63orAbove = !getReactNativeMajorMinorVersion() || isReactNativeAtLeast("0.63.0");
   const hermesExecutableName = react63orAbove ? "hermesc" : "hermes";
   switch (process.platform) {
     case "win32":
@@ -320,14 +517,46 @@ function getComposeSourceMapsPath(): string {
   return null;
 }
 
-function getReactNativePackagePath(): string {
-  const result = childProcess.spawnSync("node", ["--print", "require.resolve('react-native/package.json')"]);
-  const packagePath = path.dirname(result.stdout.toString());
-  if (result.status === 0 && directoryExistsSync(packagePath)) {
+/**
+ * The installed react-native package folder, resolved the way Node resolves it from the project
+ * (the project's node_modules, then each parent's), so a package hoisted to a monorepo root is found.
+ */
+export function getReactNativePackagePath(): string {
+  const packagePath: string = getPackagePath("react-native", [process.cwd()]);
+  if (packagePath && directoryExistsSync(packagePath)) {
     return packagePath;
   }
 
   return path.join("node_modules", "react-native");
+}
+
+/** The version of the installed react-native package, or null if it can't be read. */
+function getInstalledReactNativeVersion(): string {
+  try {
+    const packageJson: any = JSON.parse(fs.readFileSync(path.join(getReactNativePackagePath(), "package.json"), "utf-8"));
+    return packageJson && typeof packageJson.version === "string" && valid(packageJson.version) ? packageJson.version : null;
+  } catch (error) {
+    return null;
+  }
+}
+
+/**
+ * The react-native CLI script to run "bundle" with. Kept as the familiar relative path when
+ * react-native is in the project's own node_modules; otherwise resolved like Node does (monorepos).
+ */
+export function getReactNativeCliPath(): string {
+  const oldCli: string = path.join("node_modules", "react-native", "local-cli", "cli.js");
+  if (fs.existsSync(oldCli)) {
+    return oldCli;
+  }
+
+  const localCli: string = path.join("node_modules", "react-native", "cli.js");
+  if (fs.existsSync(localCli)) {
+    return localCli;
+  }
+
+  const resolvedCli: string = path.join(getReactNativePackagePath(), "cli.js");
+  return fs.existsSync(resolvedCli) ? resolvedCli : localCli;
 }
 
 export function directoryExistsSync(dirname: string): boolean {
@@ -358,8 +587,15 @@ export function getReactNativeVersion(): string {
     throw new Error(`The "package.json" file in the CWD does not have the "name" field set.`);
   }
 
-  return (
+  const declaredVersion: string =
     (projectPackageJson.dependencies && projectPackageJson.dependencies["react-native"]) ||
-    (projectPackageJson.devDependencies && projectPackageJson.devDependencies["react-native"])
-  );
+    (projectPackageJson.devDependencies && projectPackageJson.devDependencies["react-native"]);
+
+  if (!declaredVersion) {
+    return declaredVersion;
+  }
+
+  // Prefer the installed version: the declared one can be a range or a reference that isn't a
+  // version at all (e.g. "workspace:*", "catalog:", a git URL).
+  return getInstalledReactNativeVersion() || declaredVersion;
 }

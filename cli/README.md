@@ -399,6 +399,7 @@ code-push-standalone release-react <appName> <platform>
 [--targetBinaryVersion <targetBinaryVersion>]
 [--rollout <rolloutPercentage>]
 [--useHermes <useHermes>]
+[--disableHermes <disableHermes>]
 [--podFile <podFile>]
 [--extraHermesFlags <extraHermesFlags>]
 [--privateKeyPath <privateKeyPath>]
@@ -539,6 +540,12 @@ _NOTE: This parameter can be set using either --outputDir or -o_
 This parameter enforces the use of the Hermes compiler. If not specified, the automatic checks will be performed, inspecting the `build.gradle` and `Podfile` for the Hermes flag.
 
 _NOTE: This parameter can be set using either --hermesEnabled or -h_
+
+On iOS, Hermes is detected only from a literal `hermes_enabled => true` in the `Podfile`, as in earlier versions. If your `Podfile` computes the flag (for example Expo's `podfile_properties[...]` form), releases stay plain JavaScript unless you pass `--useHermes true`; test bytecode on a non-production deployment before switching.
+
+#### Disable Hermes parameter
+
+This parameter releases plain JavaScript without running the Hermes compiler, skipping the automatic checks. Use it if the automatic check picks Hermes for an app that does not use it. It cannot be combined with `--useHermes`.
 
 #### Podfile parameter (iOS only)
 

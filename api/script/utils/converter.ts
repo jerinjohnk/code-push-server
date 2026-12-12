@@ -18,6 +18,7 @@ import {
 
 import Storage = require("../storage/storage");
 import * as redis from "../redis-manager";
+import { getAutoDisablePolicy } from "./deployment-settings";
 
 export function accessKeyRequestFromBody(body: AccessKeyRequest): AccessKeyRequest {
   const accessKeyRequest: AccessKeyRequest = <AccessKeyRequest>{};
@@ -152,6 +153,21 @@ export function toRestDeployment(storageDeployment: Storage.Deployment): Deploym
     package: storageDeployment.package,
   };
 
+  // Settings are only included when turned on, so responses for deployments that don't use
+  // them are unchanged.
+  if (storageDeployment.requirePromotion) {
+    restDeployment.requirePromotion = true;
+  }
+
+  if (storageDeployment.requireAccessKey) {
+    restDeployment.requireAccessKey = true;
+  }
+
+  const autoDisablePolicy = getAutoDisablePolicy(storageDeployment);
+  if (autoDisablePolicy) {
+    restDeployment.autoDisable = { failureRate: autoDisablePolicy.failureRate, minReports: autoDisablePolicy.minReports };
+  }
+
   if (restDeployment.package) {
     delete (<any>restDeployment.package).manifestBlobUrl;
   }
@@ -202,6 +218,33 @@ export function toRestDeploymentMetrics(metricsFromRedis: any): DeploymentMetric
   });
 
   return restDeploymentMetrics;
+}
+
+/**
+ * Per-day counters to { [label]: { installed, failed, downloaded } }. Only labels (v1, v2, ...)
+ * are included; the "Active" counts are totals and have no per-day value.
+ */
+export function toRestDailyMetrics(dailyMetrics: redis.DeploymentMetrics): { [label: string]: { installed: number; failed: number; downloaded: number } } {
+  const restMetrics: { [label: string]: { installed: number; failed: number; downloaded: number } } = {};
+  Object.keys(dailyMetrics || {}).forEach((field: string) => {
+    const separator: number = field.lastIndexOf(":");
+    const label: string = field.slice(0, separator);
+    const status: string = field.slice(separator + 1);
+    if (!/^v\d+$/.test(label)) {
+      return;
+    }
+
+    const entry = (restMetrics[label] = restMetrics[label] || { installed: 0, failed: 0, downloaded: 0 });
+    if (status === redis.DEPLOYMENT_SUCCEEDED) {
+      entry.installed = dailyMetrics[field];
+    } else if (status === redis.DEPLOYMENT_FAILED) {
+      entry.failed = dailyMetrics[field];
+    } else if (status === redis.DOWNLOADED) {
+      entry.downloaded = dailyMetrics[field];
+    }
+  });
+
+  return restMetrics;
 }
 
 export function toRestPackage(storagePackage: Storage.Package): Package {
