@@ -8,7 +8,7 @@ import * as semver from "semver";
 
 import emailValidator = require("email-validator");
 
-module Validation {
+namespace Validation {
   function getStringValidator(maxLength: number = 1000, minLength: number = 0): (value: any) => boolean {
     return function isValidString(value: string): boolean {
       if (typeof value !== "string") {

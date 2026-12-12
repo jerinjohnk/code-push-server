@@ -1,11 +1,19 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import * as yargs from "yargs";
+import type { Argv } from "yargs";
+// yargs 18 is an ES module without the global singleton of earlier versions: this one
+// instance, built from process.argv, is what `yargs` used to be.
+const yargsFactory: (args: string[]) => Argv = require("yargs");
+const yargs: Argv = yargsFactory(process.argv.slice(2));
 import * as cli from "../script/types/cli";
-import * as chalk from "chalk";
+// chalk 5+ is an ES module: require() returns its namespace.
+import chalkModule = require("chalk");
+const chalk = chalkModule.default;
 import backslash = require("backslash");
-import parseDuration = require("parse-duration");
+// parse-duration 2 and slash 5 are ES modules: require() returns their namespace.
+import parseDurationModule = require("parse-duration");
+const parseDuration = parseDurationModule.default;
 
 const packageJson = require("../../package.json");
 const ROLLOUT_PERCENTAGE_REGEX: RegExp = /^(100|[1-9][0-9]|[1-9])%?$/;
@@ -34,7 +42,7 @@ export function showHelp(showRootDescription?: boolean): void {
   }
 }
 
-function accessKeyAdd(commandName: string, yargs: yargs.Argv): void {
+function accessKeyAdd(commandName: string, yargs: Argv): void {
   isValidCommand = true;
   yargs
     .usage(USAGE_PREFIX + " access-key " + commandName + " <accessKeyName>")
@@ -66,7 +74,7 @@ function accessKeyAdd(commandName: string, yargs: yargs.Argv): void {
   addCommonConfiguration(yargs);
 }
 
-function accessKeyPatch(commandName: string, yargs: yargs.Argv): void {
+function accessKeyPatch(commandName: string, yargs: Argv): void {
   isValidCommand = true;
   yargs
     .usage(USAGE_PREFIX + " access-key " + commandName + " <accessKeyName>")
@@ -94,7 +102,7 @@ function accessKeyPatch(commandName: string, yargs: yargs.Argv): void {
   addCommonConfiguration(yargs);
 }
 
-function accessKeyList(commandName: string, yargs: yargs.Argv): void {
+function accessKeyList(commandName: string, yargs: Argv): void {
   isValidCommand = true;
   yargs
     .usage(USAGE_PREFIX + " access-key " + commandName + " [options]")
@@ -111,7 +119,7 @@ function accessKeyList(commandName: string, yargs: yargs.Argv): void {
   addCommonConfiguration(yargs);
 }
 
-function accessKeyRemove(commandName: string, yargs: yargs.Argv): void {
+function accessKeyRemove(commandName: string, yargs: Argv): void {
   isValidCommand = true;
   yargs
     .usage(USAGE_PREFIX + " access-key " + commandName + " <accessKeyName>")
@@ -121,14 +129,14 @@ function accessKeyRemove(commandName: string, yargs: yargs.Argv): void {
   addCommonConfiguration(yargs);
 }
 
-function addCommonConfiguration(yargs: yargs.Argv): void {
+function addCommonConfiguration(yargs: Argv): void {
   yargs
     .wrap(/*columnLimit*/ null)
     .string("_") // Interpret non-hyphenated arguments as strings (e.g. an app version of '1.10').
     .fail((msg: string) => showHelp()); // Suppress the default error message.
 }
 
-function appList(commandName: string, yargs: yargs.Argv): void {
+function appList(commandName: string, yargs: Argv): void {
   isValidCommand = true;
   yargs
     .usage(USAGE_PREFIX + " app " + commandName + " [options]")
@@ -145,7 +153,7 @@ function appList(commandName: string, yargs: yargs.Argv): void {
   addCommonConfiguration(yargs);
 }
 
-function appRemove(commandName: string, yargs: yargs.Argv): void {
+function appRemove(commandName: string, yargs: Argv): void {
   isValidCommand = true;
   yargs
     .usage(USAGE_PREFIX + " app " + commandName + " <appName>")
@@ -155,7 +163,7 @@ function appRemove(commandName: string, yargs: yargs.Argv): void {
   addCommonConfiguration(yargs);
 }
 
-function listCollaborators(commandName: string, yargs: yargs.Argv): void {
+function listCollaborators(commandName: string, yargs: Argv): void {
   isValidCommand = true;
   yargs
     .usage(USAGE_PREFIX + " collaborator " + commandName + " <appName> [options]")
@@ -172,7 +180,7 @@ function listCollaborators(commandName: string, yargs: yargs.Argv): void {
   addCommonConfiguration(yargs);
 }
 
-function removeCollaborator(commandName: string, yargs: yargs.Argv): void {
+function removeCollaborator(commandName: string, yargs: Argv): void {
   isValidCommand = true;
   yargs
     .usage(USAGE_PREFIX + " collaborator " + commandName + " <appName> <email>")
@@ -182,7 +190,7 @@ function removeCollaborator(commandName: string, yargs: yargs.Argv): void {
   addCommonConfiguration(yargs);
 }
 
-function sessionList(commandName: string, yargs: yargs.Argv): void {
+function sessionList(commandName: string, yargs: Argv): void {
   isValidCommand = true;
   yargs
     .usage(USAGE_PREFIX + " session " + commandName + " [options]")
@@ -199,7 +207,7 @@ function sessionList(commandName: string, yargs: yargs.Argv): void {
   addCommonConfiguration(yargs);
 }
 
-function sessionRemove(commandName: string, yargs: yargs.Argv): void {
+function sessionRemove(commandName: string, yargs: Argv): void {
   isValidCommand = true;
   yargs
     .usage(USAGE_PREFIX + " session " + commandName + " <machineName>")
@@ -209,7 +217,7 @@ function sessionRemove(commandName: string, yargs: yargs.Argv): void {
   addCommonConfiguration(yargs);
 }
 
-function webhookList(commandName: string, yargs: yargs.Argv): void {
+function webhookList(commandName: string, yargs: Argv): void {
   isValidCommand = true;
   yargs
     .usage(USAGE_PREFIX + " webhook " + commandName + " <appName> [options]")
@@ -225,7 +233,7 @@ function webhookList(commandName: string, yargs: yargs.Argv): void {
   addCommonConfiguration(yargs);
 }
 
-function webhookByIdCommand(commandName: string, verb: string, yargs: yargs.Argv): void {
+function webhookByIdCommand(commandName: string, verb: string, yargs: Argv): void {
   isValidCommand = true;
   yargs
     .usage(USAGE_PREFIX + " webhook " + commandName + " <appName> <webhookId>")
@@ -246,7 +254,7 @@ function splitList(value: any): string[] {
     .filter((item: string) => item.length > 0);
 }
 
-function deploymentHistoryClear(commandName: string, yargs: yargs.Argv): void {
+function deploymentHistoryClear(commandName: string, yargs: Argv): void {
   isValidCommand = true;
   yargs
     .usage(USAGE_PREFIX + " deployment " + commandName + " <appName> <deploymentName>")
@@ -259,7 +267,7 @@ function deploymentHistoryClear(commandName: string, yargs: yargs.Argv): void {
   addCommonConfiguration(yargs);
 }
 
-function deploymentList(commandName: string, yargs: yargs.Argv): void {
+function deploymentList(commandName: string, yargs: Argv): void {
   isValidCommand = true;
   yargs
     .usage(USAGE_PREFIX + " deployment " + commandName + " <appName> [options]")
@@ -282,7 +290,7 @@ function deploymentList(commandName: string, yargs: yargs.Argv): void {
   addCommonConfiguration(yargs);
 }
 
-function deploymentRemove(commandName: string, yargs: yargs.Argv): void {
+function deploymentRemove(commandName: string, yargs: Argv): void {
   isValidCommand = true;
   yargs
     .usage(USAGE_PREFIX + " deployment " + commandName + " <appName> <deploymentName>")
@@ -292,7 +300,7 @@ function deploymentRemove(commandName: string, yargs: yargs.Argv): void {
   addCommonConfiguration(yargs);
 }
 
-function deploymentHistory(commandName: string, yargs: yargs.Argv): void {
+function deploymentHistory(commandName: string, yargs: Argv): void {
   isValidCommand = true;
   yargs
     .usage(USAGE_PREFIX + " deployment " + commandName + " <appName> <deploymentName> [options]")
@@ -325,27 +333,27 @@ function deploymentHistory(commandName: string, yargs: yargs.Argv): void {
 yargs
   .usage(USAGE_PREFIX + " <command>")
   .demand(/*count*/ 1, /*max*/ 1) // Require exactly one non-option argument.
-  .command("access-key", "View and manage the access keys associated with your account", (yargs: yargs.Argv) => {
+  .command("access-key", "View and manage the access keys associated with your account", (yargs: Argv) => {
     isValidCommandCategory = true;
     yargs
       .usage(USAGE_PREFIX + " access-key <command>")
       .demand(/*count*/ 2, /*max*/ 2) // Require exactly two non-option arguments.
-      .command("add", "Create a new access key associated with your account", (yargs: yargs.Argv) => accessKeyAdd("add", yargs))
-      .command("patch", "Update the name and/or TTL of an existing access key", (yargs: yargs.Argv) => accessKeyPatch("patch", yargs))
-      .command("remove", "Remove an existing access key", (yargs: yargs.Argv) => accessKeyRemove("remove", yargs))
-      .command("rm", "Remove an existing access key", (yargs: yargs.Argv) => accessKeyRemove("rm", yargs))
-      .command("list", "List the access keys associated with your account", (yargs: yargs.Argv) => accessKeyList("list", yargs))
-      .command("ls", "List the access keys associated with your account", (yargs: yargs.Argv) => accessKeyList("ls", yargs))
+      .command("add", "Create a new access key associated with your account", (yargs: Argv) => accessKeyAdd("add", yargs))
+      .command("patch", "Update the name and/or TTL of an existing access key", (yargs: Argv) => accessKeyPatch("patch", yargs))
+      .command("remove", "Remove an existing access key", (yargs: Argv) => accessKeyRemove("remove", yargs))
+      .command("rm", "Remove an existing access key", (yargs: Argv) => accessKeyRemove("rm", yargs))
+      .command("list", "List the access keys associated with your account", (yargs: Argv) => accessKeyList("list", yargs))
+      .command("ls", "List the access keys associated with your account", (yargs: Argv) => accessKeyList("ls", yargs))
       .check((argv: any, aliases: { [aliases: string]: string }): any => isValidCommand); // Report unrecognized, non-hyphenated command category.
 
     addCommonConfiguration(yargs);
   })
-  .command("app", "View and manage your CodePush apps", (yargs: yargs.Argv) => {
+  .command("app", "View and manage your CodePush apps", (yargs: Argv) => {
     isValidCommandCategory = true;
     yargs
       .usage(USAGE_PREFIX + " app <command>")
       .demand(/*count*/ 2, /*max*/ 2) // Require exactly two non-option arguments.
-      .command("add", "Add a new app to your account", (yargs: yargs.Argv): void => {
+      .command("add", "Add a new app to your account", (yargs: Argv): void => {
         isValidCommand = true;
         yargs
           .usage(USAGE_PREFIX + " app add <appName>")
@@ -354,9 +362,9 @@ yargs
 
         addCommonConfiguration(yargs);
       })
-      .command("remove", "Remove an app from your account", (yargs: yargs.Argv) => appRemove("remove", yargs))
-      .command("rm", "Remove an app from your account", (yargs: yargs.Argv) => appRemove("rm", yargs))
-      .command("rename", "Rename an existing app", (yargs: yargs.Argv) => {
+      .command("remove", "Remove an app from your account", (yargs: Argv) => appRemove("remove", yargs))
+      .command("rm", "Remove an app from your account", (yargs: Argv) => appRemove("rm", yargs))
+      .command("rename", "Rename an existing app", (yargs: Argv) => {
         isValidCommand = true;
         yargs
           .usage(USAGE_PREFIX + " app rename <currentAppName> <newAppName>")
@@ -365,9 +373,9 @@ yargs
 
         addCommonConfiguration(yargs);
       })
-      .command("list", "Lists the apps associated with your account", (yargs: yargs.Argv) => appList("list", yargs))
-      .command("ls", "Lists the apps associated with your account", (yargs: yargs.Argv) => appList("ls", yargs))
-      .command("transfer", "Transfer the ownership of an app to another account", (yargs: yargs.Argv) => {
+      .command("list", "Lists the apps associated with your account", (yargs: Argv) => appList("list", yargs))
+      .command("ls", "Lists the apps associated with your account", (yargs: Argv) => appList("ls", yargs))
+      .command("transfer", "Transfer the ownership of an app to another account", (yargs: Argv) => {
         isValidCommand = true;
         yargs
           .usage(USAGE_PREFIX + " app transfer <appName> <email>")
@@ -380,12 +388,12 @@ yargs
 
     addCommonConfiguration(yargs);
   })
-  .command("collaborator", "View and manage app collaborators", (yargs: yargs.Argv) => {
+  .command("collaborator", "View and manage app collaborators", (yargs: Argv) => {
     isValidCommandCategory = true;
     yargs
       .usage(USAGE_PREFIX + " collaborator <command>")
       .demand(/*count*/ 2, /*max*/ 2) // Require exactly two non-option arguments.
-      .command("add", "Add a new collaborator to an app", (yargs: yargs.Argv): void => {
+      .command("add", "Add a new collaborator to an app", (yargs: Argv): void => {
         isValidCommand = true;
         yargs
           .usage(USAGE_PREFIX + " collaborator add <appName> <email> [--role Collaborator|Viewer]")
@@ -400,7 +408,7 @@ yargs
 
         addCommonConfiguration(yargs);
       })
-      .command("role", "Change the role of a collaborator", (yargs: yargs.Argv): void => {
+      .command("role", "Change the role of a collaborator", (yargs: Argv): void => {
         isValidCommand = true;
         yargs
           .usage(USAGE_PREFIX + " collaborator role <appName> <email> <Collaborator|Viewer>")
@@ -409,15 +417,15 @@ yargs
 
         addCommonConfiguration(yargs);
       })
-      .command("remove", "Remove a collaborator from an app", (yargs: yargs.Argv) => removeCollaborator("remove", yargs))
-      .command("rm", "Remove a collaborator from an app", (yargs: yargs.Argv) => removeCollaborator("rm", yargs))
-      .command("list", "List the collaborators for an app", (yargs: yargs.Argv) => listCollaborators("list", yargs))
-      .command("ls", "List the collaborators for an app", (yargs: yargs.Argv) => listCollaborators("ls", yargs))
+      .command("remove", "Remove a collaborator from an app", (yargs: Argv) => removeCollaborator("remove", yargs))
+      .command("rm", "Remove a collaborator from an app", (yargs: Argv) => removeCollaborator("rm", yargs))
+      .command("list", "List the collaborators for an app", (yargs: Argv) => listCollaborators("list", yargs))
+      .command("ls", "List the collaborators for an app", (yargs: Argv) => listCollaborators("ls", yargs))
       .check((argv: any, aliases: { [aliases: string]: string }): any => isValidCommand); // Report unrecognized, non-hyphenated command category.
 
     addCommonConfiguration(yargs);
   })
-  .command("debug", "View the CodePush debug logs for a running app", (yargs: yargs.Argv) => {
+  .command("debug", "View the CodePush debug logs for a running app", (yargs: Argv) => {
     isValidCommandCategory = true;
     isValidCommand = true;
     yargs
@@ -428,12 +436,12 @@ yargs
 
     addCommonConfiguration(yargs);
   })
-  .command("deployment", "View and manage your app deployments", (yargs: yargs.Argv) => {
+  .command("deployment", "View and manage your app deployments", (yargs: Argv) => {
     isValidCommandCategory = true;
     yargs
       .usage(USAGE_PREFIX + " deployment <command>")
       .demand(/*count*/ 2, /*max*/ 2) // Require exactly two non-option arguments.
-      .command("add", "Add a new deployment to an app", (yargs: yargs.Argv): void => {
+      .command("add", "Add a new deployment to an app", (yargs: Argv): void => {
         isValidCommand = true;
         yargs
           .usage(USAGE_PREFIX + " deployment add <appName> <deploymentName>")
@@ -449,12 +457,12 @@ yargs
 
         addCommonConfiguration(yargs);
       })
-      .command("clear", "Clear the release history associated with a deployment", (yargs: yargs.Argv) =>
+      .command("clear", "Clear the release history associated with a deployment", (yargs: Argv) =>
         deploymentHistoryClear("clear", yargs)
       )
-      .command("remove", "Remove a deployment from an app", (yargs: yargs.Argv) => deploymentRemove("remove", yargs))
-      .command("rm", "Remove a deployment from an app", (yargs: yargs.Argv) => deploymentRemove("rm", yargs))
-      .command("rename", "Rename an existing deployment", (yargs: yargs.Argv) => {
+      .command("remove", "Remove a deployment from an app", (yargs: Argv) => deploymentRemove("remove", yargs))
+      .command("rm", "Remove a deployment from an app", (yargs: Argv) => deploymentRemove("rm", yargs))
+      .command("rename", "Rename an existing deployment", (yargs: Argv) => {
         isValidCommand = true;
         yargs
           .usage(USAGE_PREFIX + " deployment rename <appName> <currentDeploymentName> <newDeploymentName>")
@@ -466,9 +474,9 @@ yargs
 
         addCommonConfiguration(yargs);
       })
-      .command("list", "List the deployments associated with an app", (yargs: yargs.Argv) => deploymentList("list", yargs))
-      .command("ls", "List the deployments associated with an app", (yargs: yargs.Argv) => deploymentList("ls", yargs))
-      .command("settings", "View or change the release gates and auto-disable policy of a deployment", (yargs: yargs.Argv) => {
+      .command("list", "List the deployments associated with an app", (yargs: Argv) => deploymentList("list", yargs))
+      .command("ls", "List the deployments associated with an app", (yargs: Argv) => deploymentList("ls", yargs))
+      .command("settings", "View or change the release gates and auto-disable policy of a deployment", (yargs: Argv) => {
         isValidCommand = true;
         yargs
           .usage(USAGE_PREFIX + " deployment settings <appName> <deploymentName> [options]")
@@ -517,13 +525,13 @@ yargs
 
         addCommonConfiguration(yargs);
       })
-      .command("history", "Display the release history for a deployment", (yargs: yargs.Argv) => deploymentHistory("history", yargs))
-      .command("h", "Display the release history for a deployment", (yargs: yargs.Argv) => deploymentHistory("h", yargs))
+      .command("history", "Display the release history for a deployment", (yargs: Argv) => deploymentHistory("history", yargs))
+      .command("h", "Display the release history for a deployment", (yargs: Argv) => deploymentHistory("h", yargs))
       .check((argv: any, aliases: { [aliases: string]: string }): any => isValidCommand); // Report unrecognized, non-hyphenated command category.
 
     addCommonConfiguration(yargs);
   })
-  .command("link", "Link an additional authentication provider (e.g. GitHub) to an existing CodePush account", (yargs: yargs.Argv) => {
+  .command("link", "Link an additional authentication provider (e.g. GitHub) to an existing CodePush account", (yargs: Argv) => {
     isValidCommandCategory = true;
     isValidCommand = true;
     yargs
@@ -534,7 +542,7 @@ yargs
 
     addCommonConfiguration(yargs);
   })
-  .command("login", "Authenticate with the CodePush server in order to begin managing your apps", (yargs: yargs.Argv) => {
+  .command("login", "Authenticate with the CodePush server in order to begin managing your apps", (yargs: Argv) => {
     isValidCommandCategory = true;
     isValidCommand = true;
     yargs
@@ -554,7 +562,7 @@ yargs
 
     addCommonConfiguration(yargs);
   })
-  .command("logout", "Log out of the current session", (yargs: yargs.Argv) => {
+  .command("logout", "Log out of the current session", (yargs: Argv) => {
     isValidCommandCategory = true;
     isValidCommand = true;
     yargs
@@ -563,7 +571,7 @@ yargs
       .example("logout", "Logs out and ends your current session");
     addCommonConfiguration(yargs);
   })
-  .command("patch", "Update the metadata for an existing release", (yargs: yargs.Argv) => {
+  .command("patch", "Update the metadata for an existing release", (yargs: Argv) => {
     yargs
       .usage(USAGE_PREFIX + " patch <appName> <deploymentName> [options]")
       .demand(/*count*/ 2, /*max*/ 2) // Require exactly two non-option arguments
@@ -624,7 +632,7 @@ yargs
 
     addCommonConfiguration(yargs);
   })
-  .command("promote", "Promote the latest release from one app deployment to another", (yargs: yargs.Argv) => {
+  .command("promote", "Promote the latest release from one app deployment to another", (yargs: Argv) => {
     yargs
       .usage(USAGE_PREFIX + " promote <appName> <sourceDeploymentName> <destDeploymentName> [options]")
       .demand(/*count*/ 3, /*max*/ 3) // Require exactly three non-option arguments
@@ -695,7 +703,7 @@ yargs
 
     addCommonConfiguration(yargs);
   })
-  .command("register", "Register a new CodePush account", (yargs: yargs.Argv) => {
+  .command("register", "Register a new CodePush account", (yargs: Argv) => {
     isValidCommandCategory = true;
     isValidCommand = true;
     yargs
@@ -706,7 +714,7 @@ yargs
 
     addCommonConfiguration(yargs);
   })
-  .command("release", "Release an update to an app deployment", (yargs: yargs.Argv) => {
+  .command("release", "Release an update to an app deployment", (yargs: Argv) => {
     yargs
       .usage(USAGE_PREFIX + " release <appName> <updateContentsPath> <targetBinaryVersion> [options]")
       .demand(/*count*/ 3, /*max*/ 3) // Require exactly three non-option arguments.
@@ -770,7 +778,7 @@ yargs
 
     addCommonConfiguration(yargs);
   })
-  .command("release-react", "Release a React Native update to an app deployment", (yargs: yargs.Argv) => {
+  .command("release-react", "Release a React Native update to an app deployment", (yargs: Argv) => {
     yargs
       .usage(USAGE_PREFIX + " release-react <appName> <platform> [options]")
       .demand(/*count*/ 2, /*max*/ 2) // Require exactly two non-option arguments
@@ -955,7 +963,7 @@ yargs
 
     addCommonConfiguration(yargs);
   })
-  .command("rollback", "Rollback the latest release for an app deployment", (yargs: yargs.Argv) => {
+  .command("rollback", "Rollback the latest release for an app deployment", (yargs: Argv) => {
     yargs
       .usage(USAGE_PREFIX + " rollback <appName> <deploymentName> [options]")
       .demand(/*count*/ 2, /*max*/ 2) // Require exactly two non-option arguments
@@ -975,27 +983,27 @@ yargs
 
     addCommonConfiguration(yargs);
   })
-  .command("session", "View and manage the current login sessions associated with your account", (yargs: yargs.Argv) => {
+  .command("session", "View and manage the current login sessions associated with your account", (yargs: Argv) => {
     isValidCommandCategory = true;
     yargs
       .usage(USAGE_PREFIX + " session <command>")
       .demand(/*count*/ 2, /*max*/ 2) // Require exactly two non-option arguments.
-      .command("remove", "Remove an existing login session", (yargs: yargs.Argv) => sessionRemove("remove", yargs))
-      .command("rm", "Remove an existing login session", (yargs: yargs.Argv) => sessionRemove("rm", yargs))
-      .command("list", "List the current login sessions associated with your account", (yargs: yargs.Argv) =>
+      .command("remove", "Remove an existing login session", (yargs: Argv) => sessionRemove("remove", yargs))
+      .command("rm", "Remove an existing login session", (yargs: Argv) => sessionRemove("rm", yargs))
+      .command("list", "List the current login sessions associated with your account", (yargs: Argv) =>
         sessionList("list", yargs)
       )
-      .command("ls", "List the current login sessions associated with your account", (yargs: yargs.Argv) => sessionList("ls", yargs))
+      .command("ls", "List the current login sessions associated with your account", (yargs: Argv) => sessionList("ls", yargs))
       .check((argv: any, aliases: { [aliases: string]: string }): any => isValidCommand); // Report unrecognized, non-hyphenated command category.
 
     addCommonConfiguration(yargs);
   })
-  .command("webhook", "View and manage the webhooks of an app", (yargs: yargs.Argv) => {
+  .command("webhook", "View and manage the webhooks of an app", (yargs: Argv) => {
     isValidCommandCategory = true;
     yargs
       .usage(USAGE_PREFIX + " webhook <command>")
       .demand(/*count*/ 2, /*max*/ 2) // Require exactly two non-option arguments.
-      .command("add", "Add a webhook that is called when releases change", (yargs: yargs.Argv): void => {
+      .command("add", "Add a webhook that is called when releases change", (yargs: Argv): void => {
         isValidCommand = true;
         yargs
           .usage(USAGE_PREFIX + " webhook add <appName> <url> [options]")
@@ -1019,16 +1027,16 @@ yargs
 
         addCommonConfiguration(yargs);
       })
-      .command("list", "List the webhooks of an app", (yargs: yargs.Argv) => webhookList("list", yargs))
-      .command("ls", "List the webhooks of an app", (yargs: yargs.Argv) => webhookList("ls", yargs))
-      .command("remove", "Remove a webhook", (yargs: yargs.Argv) => webhookByIdCommand("remove", "Removes", yargs))
-      .command("rm", "Remove a webhook", (yargs: yargs.Argv) => webhookByIdCommand("rm", "Removes", yargs))
-      .command("test", "Send a test event to a webhook", (yargs: yargs.Argv) => webhookByIdCommand("test", "Sends a test event to", yargs))
+      .command("list", "List the webhooks of an app", (yargs: Argv) => webhookList("list", yargs))
+      .command("ls", "List the webhooks of an app", (yargs: Argv) => webhookList("ls", yargs))
+      .command("remove", "Remove a webhook", (yargs: Argv) => webhookByIdCommand("remove", "Removes", yargs))
+      .command("rm", "Remove a webhook", (yargs: Argv) => webhookByIdCommand("rm", "Removes", yargs))
+      .command("test", "Send a test event to a webhook", (yargs: Argv) => webhookByIdCommand("test", "Sends a test event to", yargs))
       .check((argv: any, aliases: { [aliases: string]: string }): any => isValidCommand); // Report unrecognized, non-hyphenated command category.
 
     addCommonConfiguration(yargs);
   })
-  .command("audit", "Show who changed what in an app (releases, deployments, collaborators)", (yargs: yargs.Argv) => {
+  .command("audit", "Show who changed what in an app (releases, deployments, collaborators)", (yargs: Argv) => {
     isValidCommandCategory = true;
     isValidCommand = true;
     yargs
@@ -1051,7 +1059,7 @@ yargs
 
     addCommonConfiguration(yargs);
   })
-  .command("whoami", "Display the account info for the current login session", (yargs: yargs.Argv) => {
+  .command("whoami", "Display the account info for the current login session", (yargs: Argv) => {
     isValidCommandCategory = true;
     isValidCommand = true;
     yargs

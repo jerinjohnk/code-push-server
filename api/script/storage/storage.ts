@@ -17,13 +17,13 @@ export enum ErrorCode {
 }
 
 // Human-readable strings
-export module ReleaseMethod {
+export namespace ReleaseMethod {
   export const Upload = "Upload";
   export const Promote = "Promote";
   export const Rollback = "Rollback";
 }
 
-export module Permissions {
+export namespace Permissions {
   export const Owner = "Owner";
   export const Collaborator = "Collaborator";
   // Read-only access: can view the app, its deployments, history and metrics, but change nothing.

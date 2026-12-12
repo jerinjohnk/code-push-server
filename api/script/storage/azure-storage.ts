@@ -19,7 +19,7 @@ import {
 } from "@azure/data-tables";
 import { isPrototypePollutionKey } from "./storage";
 
-module Keys {
+namespace Keys {
   // Can these symbols break us?
   const DELIMITER = " ";
   const LEAF_MARKER = "*";

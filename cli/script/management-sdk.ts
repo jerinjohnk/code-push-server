@@ -8,7 +8,8 @@ import Q = require("q");
 import superagent = require("superagent");
 import * as recursiveFs from "recursive-fs";
 import * as yazl from "yazl";
-import slash = require("slash");
+import slashModule = require("slash");
+const slash = slashModule.default;
 
 import Promise = Q.Promise;
 

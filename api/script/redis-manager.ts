@@ -26,7 +26,7 @@ export interface DailyDeploymentMetrics {
 // Per-day counters are kept this long; the totals (DeploymentMetrics) are kept forever as before.
 export const DAILY_METRICS_RETENTION_DAYS = 35;
 
-export module Utilities {
+export namespace Utilities {
   export function isValidDeploymentStatus(status: string): boolean {
     return status === DEPLOYMENT_SUCCEEDED || status === DEPLOYMENT_FAILED || status === DOWNLOADED;
   }

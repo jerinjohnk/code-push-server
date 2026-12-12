@@ -128,6 +128,15 @@ export function start(done: (err?: any, server?: express.Express, storage?: Stor
       // If body-parser throws an error, catch it and return a 400 response.
       app.use(bodyParserErrorHandler);
 
+      // Express 5 leaves req.body undefined when no parser matched (a POST without a body or
+      // with another content type). Handlers read req.body.* as with Express 4, so default it.
+      app.use((req: express.Request, res: express.Response, next: (err?: any) => void): void => {
+        if (req.body === undefined) {
+          req.body = {};
+        }
+        next();
+      });
+
       // Before all other middleware to ensure all requests are tracked.
       app.use(appInsights.router());
 

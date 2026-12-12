@@ -5,7 +5,9 @@
 
 import * as parser from "./command-parser";
 import * as execute from "./command-executor";
-import * as chalk from "chalk";
+// chalk 5+ is an ES module: require() returns its namespace.
+import chalkModule = require("chalk");
+const chalk = chalkModule.default;
 
 function run() {
   const command = parser.createCommand();

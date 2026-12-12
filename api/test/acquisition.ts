@@ -1482,6 +1482,20 @@ describe("Acquisition Rest API", () => {
     });
 
     describe("POST /reportStatus/download", () => {
+      it("returns 400, not 500, when the request has no body at all", async () => {
+        await request(server || serverUrl)
+          .post("/reportStatus/download")
+          .expect(400);
+        await request(server || serverUrl)
+          .post("/v0.1/public/codepush/report_status/deploy")
+          .expect(400);
+        await request(server || serverUrl)
+          .post("/reportStatus/deploy")
+          .set("Content-Type", "text/plain")
+          .send("x")
+          .expect(400);
+      });
+
       it("returns 400 if invalid json is sent", (done) => {
         request(server || serverUrl)
           .post("/reportStatus/download")

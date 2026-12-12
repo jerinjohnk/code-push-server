@@ -24,7 +24,7 @@ import PackageDiffer = packageDiffing.PackageDiffer;
 import NameResolver = storageTypes.NameResolver;
 import PackageManifest = hashUtils.PackageManifest;
 import tryJSON = require("try-json");
-import rateLimit from "express-rate-limit";
+import { rateLimit } from "express-rate-limit";
 import { isPrototypePollutionKey } from "../storage/storage";
 import * as audit from "../utils/audit";
 import * as webhooks from "../utils/webhooks";
@@ -50,6 +50,13 @@ function urlEncode(strings: string[], ...values: string[]): string {
   }
 
   return result;
+}
+
+// Express 5 types route params as string | string[] (for wildcard params); these routes only
+// use plain `:name` params, which are always a single string.
+function routeParam(req: Request, name: string): string {
+  const value: string | string[] = req.params[name];
+  return Array.isArray(value) ? value.join("/") : value;
 }
 
 export function getManagementRouter(config: ManagementConfig): Router {
@@ -351,7 +358,7 @@ export function getManagementRouter(config: ManagementConfig): Router {
   });
 
   router.get("/accessKeys/:accessKeyName", (req: Request, res: Response, next: (err?: any) => void): any => {
-    const accessKeyName: string = req.params.accessKeyName;
+    const accessKeyName: string = routeParam(req, "accessKeyName");
     const accountId: string = req.user.id;
 
     nameResolver
@@ -367,7 +374,7 @@ export function getManagementRouter(config: ManagementConfig): Router {
 
   router.patch("/accessKeys/:accessKeyName", (req: Request, res: Response, next: (err?: any) => void): any => {
     const accountId: string = req.user.id;
-    const accessKeyName: string = req.params.accessKeyName;
+    const accessKeyName: string = routeParam(req, "accessKeyName");
     const accessKeyRequest: restTypes.AccessKeyRequest = converterUtils.accessKeyRequestFromBody(req.body);
 
     const validationErrors: validationUtils.ValidationError[] = validationUtils.validateAccessKeyRequest(
@@ -417,7 +424,7 @@ export function getManagementRouter(config: ManagementConfig): Router {
 
   router.delete("/accessKeys/:accessKeyName", (req: Request, res: Response, next: (err?: any) => void): any => {
     const accountId: string = req.user.id;
-    const accessKeyName: string = req.params.accessKeyName;
+    const accessKeyName: string = routeParam(req, "accessKeyName");
 
     nameResolver
       .resolveAccessKey(accountId, accessKeyName)
@@ -432,7 +439,7 @@ export function getManagementRouter(config: ManagementConfig): Router {
 
   router.delete("/sessions/:createdBy", (req: Request, res: Response, next: (err?: any) => void): any => {
     const accountId: string = req.user.id;
-    const createdBy: string = req.params.createdBy;
+    const createdBy: string = routeParam(req, "createdBy");
 
     storage
       .getAccessKeys(accountId)
@@ -531,7 +538,7 @@ export function getManagementRouter(config: ManagementConfig): Router {
 
   router.get("/apps/:appName", (req: Request, res: Response, next: (err?: any) => void): any => {
     const accountId: string = req.user.id;
-    const appName: string = req.params.appName;
+    const appName: string = routeParam(req, "appName");
     let storageApp: storageTypes.App;
     nameResolver
       .resolveApp(accountId, appName)
@@ -548,7 +555,7 @@ export function getManagementRouter(config: ManagementConfig): Router {
 
   router.delete("/apps/:appName", (req: Request, res: Response, next: (err?: any) => void): any => {
     const accountId: string = req.user.id;
-    const appName: string = req.params.appName;
+    const appName: string = routeParam(req, "appName");
     let appId: string;
     let invalidationError: Error;
 
@@ -581,7 +588,7 @@ export function getManagementRouter(config: ManagementConfig): Router {
 
   router.patch("/apps/:appName", (req: Request, res: Response, next: (err?: any) => void): any => {
     const accountId: string = req.user.id;
-    const appName: string = req.params.appName;
+    const appName: string = routeParam(req, "appName");
     const app: restTypes.App = converterUtils.appFromBody(req.body);
 
     storage
@@ -631,8 +638,8 @@ export function getManagementRouter(config: ManagementConfig): Router {
 
   router.post("/apps/:appName/transfer/:email", (req: Request, res: Response, next: (err?: any) => void): any => {
     const accountId: string = req.user.id;
-    const appName: string = req.params.appName;
-    const email: string = req.params.email;
+    const appName: string = routeParam(req, "appName");
+    const email: string = routeParam(req, "email");
 
     if (isPrototypePollutionKey(email)) {
       return res.status(400).send("Invalid email parameter");
@@ -654,8 +661,8 @@ export function getManagementRouter(config: ManagementConfig): Router {
 
   router.post("/apps/:appName/collaborators/:email", (req: Request, res: Response, next: (err?: any) => void): any => {
     const accountId: string = req.user.id;
-    const appName: string = req.params.appName;
-    const email: string = req.params.email;
+    const appName: string = routeParam(req, "appName");
+    const email: string = routeParam(req, "email");
 
     if (isPrototypePollutionKey(email)) {
       return res.status(400).send("Invalid email parameter");
@@ -677,7 +684,7 @@ export function getManagementRouter(config: ManagementConfig): Router {
 
   router.get("/apps/:appName/collaborators", (req: Request, res: Response, next: (err?: any) => void): any => {
     const accountId: string = req.user.id;
-    const appName: string = req.params.appName;
+    const appName: string = routeParam(req, "appName");
 
     nameResolver
       .resolveApp(accountId, appName)
@@ -693,8 +700,8 @@ export function getManagementRouter(config: ManagementConfig): Router {
 
   router.delete("/apps/:appName/collaborators/:email", (req: Request, res: Response, next: (err?: any) => void): any => {
     const accountId: string = req.user.id;
-    const appName: string = req.params.appName;
-    const email: string = req.params.email;
+    const appName: string = routeParam(req, "appName");
+    const email: string = routeParam(req, "email");
 
     if (isPrototypePollutionKey(email)) {
       return res.status(400).send("Invalid email parameter");
@@ -720,8 +727,8 @@ export function getManagementRouter(config: ManagementConfig): Router {
 
   router.patch("/apps/:appName/collaborators/:email", (req: Request, res: Response, next: (err?: any) => void): any => {
     const accountId: string = req.user.id;
-    const appName: string = req.params.appName;
-    const email: string = req.params.email;
+    const appName: string = routeParam(req, "appName");
+    const email: string = routeParam(req, "email");
     const permission: string = req.body && req.body.permission;
 
     if (isPrototypePollutionKey(email)) {
@@ -747,7 +754,7 @@ export function getManagementRouter(config: ManagementConfig): Router {
 
   router.get("/apps/:appName/deployments", (req: Request, res: Response, next: (err?: any) => void): any => {
     const accountId: string = req.user.id;
-    const appName: string = req.params.appName;
+    const appName: string = routeParam(req, "appName");
     let appId: string;
 
     nameResolver
@@ -785,7 +792,7 @@ export function getManagementRouter(config: ManagementConfig): Router {
 
   router.post("/apps/:appName/deployments", (req: Request, res: Response, next: (err?: any) => void): any => {
     const accountId: string = req.user.id;
-    const appName: string = req.params.appName;
+    const appName: string = routeParam(req, "appName");
     let appId: string;
     let storageApp: storageTypes.App;
     let restDeployment: restTypes.Deployment = converterUtils.deploymentFromBody(req.body);
@@ -826,8 +833,8 @@ export function getManagementRouter(config: ManagementConfig): Router {
 
   router.get("/apps/:appName/deployments/:deploymentName", (req: Request, res: Response, next: (err?: any) => void): any => {
     const accountId: string = req.user.id;
-    const appName: string = req.params.appName;
-    const deploymentName: string = req.params.deploymentName;
+    const appName: string = routeParam(req, "appName");
+    const deploymentName: string = routeParam(req, "deploymentName");
     let appId: string;
 
     nameResolver
@@ -846,8 +853,8 @@ export function getManagementRouter(config: ManagementConfig): Router {
 
   router.delete("/apps/:appName/deployments/:deploymentName", (req: Request, res: Response, next: (err?: any) => void): any => {
     const accountId: string = req.user.id;
-    const appName: string = req.params.appName;
-    const deploymentName: string = req.params.deploymentName;
+    const appName: string = routeParam(req, "appName");
+    const deploymentName: string = routeParam(req, "deploymentName");
     let appId: string;
     let deploymentId: string;
     let storageApp: storageTypes.App;
@@ -876,8 +883,8 @@ export function getManagementRouter(config: ManagementConfig): Router {
 
   router.patch("/apps/:appName/deployments/:deploymentName", (req: Request, res: Response, next: (err?: any) => void): any => {
     const accountId: string = req.user.id;
-    const appName: string = req.params.appName;
-    const deploymentName: string = req.params.deploymentName;
+    const appName: string = routeParam(req, "appName");
+    const deploymentName: string = routeParam(req, "deploymentName");
     let appId: string;
     let restDeployment: restTypes.Deployment = converterUtils.deploymentFromBody(req.body);
 
@@ -938,8 +945,8 @@ export function getManagementRouter(config: ManagementConfig): Router {
 
   router.patch("/apps/:appName/deployments/:deploymentName/release", (req: Request, res: Response, next: (err?: any) => void): any => {
     const accountId: string = req.user.id;
-    const appName: string = req.params.appName;
-    const deploymentName: string = req.params.deploymentName;
+    const appName: string = routeParam(req, "appName");
+    const deploymentName: string = routeParam(req, "deploymentName");
     const info: restTypes.PackageInfo = req.body.packageInfo || {};
     const validationErrors: validationUtils.ValidationError[] = validationUtils.validatePackageInfo(info, /*allOptional*/ true);
     if (validationErrors.length) {
@@ -1051,8 +1058,8 @@ export function getManagementRouter(config: ManagementConfig): Router {
 
   router.post("/apps/:appName/deployments/:deploymentName/release", releaseRateLimiter, fileUploadMiddleware, idempotent, (req: Request, res: Response, next: (err?: any) => void): any => {
     const accountId: string = req.user.id;
-    const appName: string = req.params.appName;
-    const deploymentName: string = req.params.deploymentName;
+    const appName: string = routeParam(req, "appName");
+    const deploymentName: string = routeParam(req, "deploymentName");
     const file: any = getFileWithField(req, "package");
 
     if (!file || !file.path) {
@@ -1197,8 +1204,8 @@ export function getManagementRouter(config: ManagementConfig): Router {
     "/apps/:appName/deployments/:deploymentName/history",
     (req: Request, res: Response, next: (err?: any) => void): any => {
       const accountId: string = req.user.id;
-      const appName: string = req.params.appName;
-      const deploymentName: string = req.params.deploymentName;
+      const appName: string = routeParam(req, "appName");
+      const deploymentName: string = routeParam(req, "deploymentName");
       let appId: string;
       let deploymentToGetHistoryOf: storageTypes.Deployment;
       let storageApp: storageTypes.App;
@@ -1233,8 +1240,8 @@ export function getManagementRouter(config: ManagementConfig): Router {
 
   router.get("/apps/:appName/deployments/:deploymentName/history", (req: Request, res: Response, next: (err?: any) => void): any => {
     const accountId: string = req.user.id;
-    const appName: string = req.params.appName;
-    const deploymentName: string = req.params.deploymentName;
+    const appName: string = routeParam(req, "appName");
+    const deploymentName: string = routeParam(req, "deploymentName");
     let appId: string;
 
     nameResolver
@@ -1258,8 +1265,8 @@ export function getManagementRouter(config: ManagementConfig): Router {
       res.send({ metrics: {} });
     } else {
       const accountId: string = req.user.id;
-      const appName: string = req.params.appName;
-      const deploymentName: string = req.params.deploymentName;
+      const appName: string = routeParam(req, "appName");
+      const deploymentName: string = routeParam(req, "deploymentName");
       let appId: string;
 
       nameResolver
@@ -1285,9 +1292,9 @@ export function getManagementRouter(config: ManagementConfig): Router {
     idempotent,
     (req: Request, res: Response, next: (err?: any) => void): any => {
       const accountId: string = req.user.id;
-      const appName: string = req.params.appName;
-      const sourceDeploymentName: string = req.params.sourceDeploymentName;
-      const destDeploymentName: string = req.params.destDeploymentName;
+      const appName: string = routeParam(req, "appName");
+      const sourceDeploymentName: string = routeParam(req, "sourceDeploymentName");
+      const destDeploymentName: string = routeParam(req, "destDeploymentName");
       const info: restTypes.PackageInfo = req.body.packageInfo || {};
       const validationErrors: validationUtils.ValidationError[] = validationUtils.validatePackageInfo(info, /*allOptional*/ true);
       if (validationErrors.length) {
@@ -1393,16 +1400,16 @@ export function getManagementRouter(config: ManagementConfig): Router {
   );
 
   router.post(
-    "/apps/:appName/deployments/:deploymentName/rollback/:targetRelease?",
+    "/apps/:appName/deployments/:deploymentName/rollback{/:targetRelease}",
     idempotent,
     (req: Request, res: Response, next: (err?: any) => void): any => {
       const accountId: string = req.user.id;
-      const appName: string = req.params.appName;
-      const deploymentName: string = req.params.deploymentName;
+      const appName: string = routeParam(req, "appName");
+      const deploymentName: string = routeParam(req, "deploymentName");
       let appId: string;
       let storageApp: storageTypes.App;
       let deploymentToRollback: storageTypes.Deployment;
-      const targetRelease: string = req.params.targetRelease;
+      const targetRelease: string = routeParam(req, "targetRelease");
       let destinationPackage: storageTypes.Package;
 
       nameResolver
@@ -1463,7 +1470,7 @@ export function getManagementRouter(config: ManagementConfig): Router {
     const limit: number = parseInt(<string>req.query.limit, 10) || 50;
 
     nameResolver
-      .resolveApp(accountId, req.params.appName)
+      .resolveApp(accountId, routeParam(req, "appName"))
       .then((app: storageTypes.App) => {
         throwIfInvalidPermissions(app, storageTypes.Permissions.Viewer);
         const isOwner: boolean = isAppOwner(app);
@@ -1486,7 +1493,7 @@ export function getManagementRouter(config: ManagementConfig): Router {
 
   router.get("/apps/:appName/webhooks", (req: Request, res: Response, next: (err?: any) => void): any => {
     nameResolver
-      .resolveApp(req.user.id, req.params.appName)
+      .resolveApp(req.user.id, routeParam(req, "appName"))
       .then((app: storageTypes.App) => {
         throwIfInvalidPermissions(app, storageTypes.Permissions.Collaborator);
         return webhooks.listWebhooks(storage, app.id);
@@ -1512,7 +1519,7 @@ export function getManagementRouter(config: ManagementConfig): Router {
     let storageApp: storageTypes.App;
     let webhook: webhooks.Webhook;
     nameResolver
-      .resolveApp(req.user.id, req.params.appName)
+      .resolveApp(req.user.id, routeParam(req, "appName"))
       .then((app: storageTypes.App) => {
         storageApp = app;
         throwIfInvalidPermissions(app, storageTypes.Permissions.Owner);
@@ -1535,7 +1542,7 @@ export function getManagementRouter(config: ManagementConfig): Router {
         return webhooks.addWebhook(storage, storageApp.id, webhook);
       })
       .then(() => {
-        res.setHeader("Location", urlEncode([`/apps/${req.params.appName}/webhooks/${webhook.id}`]));
+        res.setHeader("Location", urlEncode([`/apps/${routeParam(req, "appName")}/webhooks/${webhook.id}`]));
         // The secret is only returned here, once.
         res.status(201).send({ webhook: webhooks.toRestWebhook(webhook, /*includeSecret*/ true) });
         recordAudit(req, storageApp, "webhook.added", { details: { id: webhook.id, url, events } });
@@ -1546,22 +1553,22 @@ export function getManagementRouter(config: ManagementConfig): Router {
   router.delete("/apps/:appName/webhooks/:webhookId", (req: Request, res: Response, next: (err?: any) => void): any => {
     let storageApp: storageTypes.App;
     nameResolver
-      .resolveApp(req.user.id, req.params.appName)
+      .resolveApp(req.user.id, routeParam(req, "appName"))
       .then((app: storageTypes.App) => {
         storageApp = app;
         throwIfInvalidPermissions(app, storageTypes.Permissions.Owner);
-        return webhooks.getWebhook(storage, app.id, req.params.webhookId);
+        return webhooks.getWebhook(storage, app.id, routeParam(req, "webhookId"));
       })
       .then((webhook: webhooks.Webhook) => {
         if (!webhook) {
-          throw errorUtils.restError(errorUtils.ErrorCode.NotFound, `Webhook "${req.params.webhookId}" does not exist.`);
+          throw errorUtils.restError(errorUtils.ErrorCode.NotFound, `Webhook "${routeParam(req, "webhookId")}" does not exist.`);
         }
 
         return webhooks.removeWebhook(storage, storageApp.id, webhook.id);
       })
       .then(() => {
         res.sendStatus(204);
-        recordAudit(req, storageApp, "webhook.removed", { details: { id: req.params.webhookId } });
+        recordAudit(req, storageApp, "webhook.removed", { details: { id: routeParam(req, "webhookId") } });
       })
       .catch((error: error.CodePushError) => errorUtils.restErrorHandler(res, error, next));
   });
@@ -1569,15 +1576,15 @@ export function getManagementRouter(config: ManagementConfig): Router {
   router.post("/apps/:appName/webhooks/:webhookId/test", (req: Request, res: Response, next: (err?: any) => void): any => {
     let storageApp: storageTypes.App;
     nameResolver
-      .resolveApp(req.user.id, req.params.appName)
+      .resolveApp(req.user.id, routeParam(req, "appName"))
       .then((app: storageTypes.App) => {
         storageApp = app;
         throwIfInvalidPermissions(app, storageTypes.Permissions.Owner);
-        return webhooks.getWebhook(storage, app.id, req.params.webhookId);
+        return webhooks.getWebhook(storage, app.id, routeParam(req, "webhookId"));
       })
       .then((webhook: webhooks.Webhook) => {
         if (!webhook) {
-          throw errorUtils.restError(errorUtils.ErrorCode.NotFound, `Webhook "${req.params.webhookId}" does not exist.`);
+          throw errorUtils.restError(errorUtils.ErrorCode.NotFound, `Webhook "${routeParam(req, "webhookId")}" does not exist.`);
         }
 
         if (!webhooks.takeTestSlot(webhook.id)) {
@@ -1607,10 +1614,10 @@ export function getManagementRouter(config: ManagementConfig): Router {
       }
 
       nameResolver
-        .resolveApp(accountId, req.params.appName)
+        .resolveApp(accountId, routeParam(req, "appName"))
         .then((app: storageTypes.App) => {
           throwIfInvalidPermissions(app, storageTypes.Permissions.Viewer);
-          return nameResolver.resolveDeployment(accountId, app.id, req.params.deploymentName);
+          return nameResolver.resolveDeployment(accountId, app.id, routeParam(req, "deploymentName"));
         })
         .then((deployment: storageTypes.Deployment) => redisManager.getDailyMetrics(deployment.key, days))
         .then((dailyMetrics: redis.DailyDeploymentMetrics[]) => {
@@ -1647,7 +1654,7 @@ export function getManagementRouter(config: ManagementConfig): Router {
       }
 
       nameResolver
-        .resolveApp(accountId, req.params.appName)
+        .resolveApp(accountId, routeParam(req, "appName"))
         .then((app: storageTypes.App) => {
           appId = app.id;
           try {
@@ -1657,7 +1664,7 @@ export function getManagementRouter(config: ManagementConfig): Router {
             checks.push({ name: "permission", ok: false, message: permissionError.message });
           }
 
-          return nameResolver.resolveDeployment(accountId, appId, req.params.deploymentName);
+          return nameResolver.resolveDeployment(accountId, appId, routeParam(req, "deploymentName"));
         })
         .then((resolvedDeployment: storageTypes.Deployment) => {
           deployment = resolvedDeployment;
@@ -1702,22 +1709,22 @@ export function getManagementRouter(config: ManagementConfig): Router {
   // Which release a rollback would go back to, without changing anything. Same status codes and
   // messages as the rollback itself.
   router.get(
-    "/apps/:appName/deployments/:deploymentName/rollback-preview/:targetRelease?",
+    "/apps/:appName/deployments/:deploymentName/rollback-preview{/:targetRelease}",
     (req: Request, res: Response, next: (err?: any) => void): any => {
       const accountId: string = req.user.id;
       let appId: string;
 
       nameResolver
-        .resolveApp(accountId, req.params.appName)
+        .resolveApp(accountId, routeParam(req, "appName"))
         .then((app: storageTypes.App) => {
           appId = app.id;
           throwIfInvalidPermissions(app, storageTypes.Permissions.Collaborator);
-          return nameResolver.resolveDeployment(accountId, appId, req.params.deploymentName);
+          return nameResolver.resolveDeployment(accountId, appId, routeParam(req, "deploymentName"));
         })
         .then((deployment: storageTypes.Deployment) => checkReleaseGates(req, deployment, "rollback").then(() => deployment))
         .then((deployment: storageTypes.Deployment) => storage.getPackageHistory(accountId, appId, deployment.id))
         .then((history: storageTypes.Package[]) => {
-          const selection: RollbackSelection = selectRollbackTarget(history, req.params.targetRelease);
+          const selection: RollbackSelection = selectRollbackTarget(history, routeParam(req, "targetRelease"));
           if (selection.error) {
             throw selection.error;
           }
