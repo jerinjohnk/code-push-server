@@ -1127,6 +1127,29 @@ function storageTests(StorageType: new (...args: any[]) => storageTypes.Storage,
         });
     });
 
+    // Diffing rewrites the history a few seconds after each release, while devices read it. A read
+    // used to fetch the size and then the content, so a write in between gave torn JSON and a 500.
+    it("reads a whole package history while it is being rewritten", async function () {
+      this.timeout(30000);
+      const storagePackage: storageTypes.Package = utils.makePackage();
+      storagePackage.blobUrl = blobUrl;
+      await storage.commitPackage(account.id, app.id, deployment.id, storagePackage);
+      const history: storageTypes.Package[] = await storage.getPackageHistory(account.id, app.id, deployment.id);
+
+      for (let i = 0; i < 40; i++) {
+        // Alternate the length, so the blob size changes between the writes.
+        history[0].description = (i % 2 ? "short " : "a much longer description ".repeat(200)) + i;
+        const write: Promise<void> = storage.updatePackageHistory(account.id, app.id, deployment.id, history);
+        const reads: Promise<storageTypes.Package[]>[] = [];
+        for (let j = 0; j < 5; j++) {
+          reads.push(storage.getPackageHistory(account.id, app.id, deployment.id));
+        }
+
+        const [, ...results] = await Promise.all([write, ...reads]);
+        results.forEach((result: storageTypes.Package[]) => assert.equal(result.length, 1));
+      }
+    });
+
     it("commitPackage stores non-ASCII release notes intact", () => {
       const storagePackage: storageTypes.Package = utils.makePackage();
       storagePackage.blobUrl = blobUrl;

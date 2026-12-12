@@ -76,9 +76,10 @@ To perform the unit tests against an Azure server:
 - `LOG_INVALID_JSON_REQUESTS`: Set to 'true' to log raw request data to AppInsights when JSON parsing errors occur.
 - `UPLOAD_SIZE_LIMIT_MB`: Set to the max number of megabytes allowed for file uploads. Defaults to 200 if unspecified.
 
-To enable generating diffs for releases:
+Package diffing is on by default: when a release is made, the server builds smaller diff packages for devices on the previous releases of the same app version (`DIFF_PACKAGE_COUNT`, default 5).
 
-- `ENABLE_PACKAGE_DIFFING`: Set to 'true'
+- `ENABLE_PACKAGE_DIFFING`: Set to 'false' (or '0') to turn diffing off. Any other value, or no value, leaves it on.
+- `DIFF_PACKAGE_COUNT`: How many previous releases to build diffs from (default 5)
 
 To enable KeyVault credential resolution, set:
 

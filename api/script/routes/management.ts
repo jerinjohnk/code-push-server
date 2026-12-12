@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 import { fileUploadMiddleware, getFileWithField, removeUploadedFiles } from "../file-upload-manager";
+import { isPackageDiffingEnabled } from "../environment";
 import { getIpAddress } from "../utils/rest-headers";
 import { isUnfinishedRollout } from "../utils/rollout-selector";
 import * as packageDiffing from "../utils/package-diffing";
@@ -1943,10 +1944,10 @@ export function getManagementRouter(config: ManagementConfig): Router {
   }
 
   function processDiff(accountId: string, appId: string, deploymentId: string, appPackage: storageTypes.Package): Promise<void> {
-    if (!appPackage.manifestBlobUrl || !process.env.ENABLE_PACKAGE_DIFFING) {
+    if (!appPackage.manifestBlobUrl || !isPackageDiffingEnabled()) {
       // No need to process diff because either:
       //   1. The release just contains a single file.
-      //   2. Diffing disabled.
+      //   2. Diffing is turned off with ENABLE_PACKAGE_DIFFING=false.
       return Promise.resolve();
     }
 

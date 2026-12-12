@@ -1235,10 +1235,14 @@ export class AzureStorage implements storage.Storage {
 
   private getPackageHistoryFromBlob(blobId: string): Promise<storage.Package[]> {
     return new Promise<storage.Package[]>((resolve, reject) => {
+      // One download() request reads one version of the blob (its retries are pinned to that
+      // version's ETag). downloadToBuffer() reads the size first and then the content, so a
+      // history write in between (e.g. diff info added after a release) gave torn JSON and a 500.
       this._blobService
         .getContainerClient(AzureStorage.HISTORY_BLOB_CONTAINER_NAME)
         .getBlobClient(blobId)
-        .downloadToBuffer()
+        .download()
+        .then((response) => utils.streamToBuffer(response.readableStreamBody as stream.Readable))
         .then((blobContents: Buffer) => {
           const parsedContents = JSON.parse(blobContents.toString());
           resolve(parsedContents);
@@ -1589,8 +1593,9 @@ export class AzureStorage implements storage.Storage {
       errorCodeRaw = parsedMessage["odata.error"].code;
       errorMessage = parsedMessage["odata.error"].message.value;
     } catch (error) {
-      errorCodeRaw = azureError.code || azureError.details.errorCode;
-      errorMessage = azureError.message;
+      // Not every error is an Azure RestError (e.g. a JSON parse error); don't throw a TypeError over it.
+      errorCodeRaw = azureError?.code || azureError?.details?.errorCode;
+      errorMessage = azureError?.message;
     }
 
     if (overrideMessage && overrideCondition === errorCodeRaw) {
