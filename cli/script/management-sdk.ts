@@ -8,7 +8,8 @@ import Q = require("q");
 import superagent = require("superagent");
 import * as recursiveFs from "recursive-fs";
 import * as yazl from "yazl";
-import slash = require("slash");
+import slashModule = require("slash");
+const slash = slashModule.default;
 
 import Promise = Q.Promise;
 
@@ -17,15 +18,19 @@ import {
   AccessKeyRequest,
   Account,
   App,
+  AuditEntry,
   CodePushError,
   CollaboratorMap,
   Deployment,
   DeploymentMetrics,
+  DeploymentSettings,
   Headers,
   Package,
   PackageInfo,
   ServerAccessKey,
   Session,
+  Webhook,
+  WebhookTestResult,
 } from "./types";
 
 const packageJson = require("../../package.json");
@@ -57,6 +62,7 @@ class AccountManager {
   public static AppPermission = {
     OWNER: "Owner",
     COLLABORATOR: "Collaborator",
+    VIEWER: "Viewer",
   };
   public static SERVER_URL = "http://localhost:3000";
 
@@ -108,7 +114,7 @@ class AccountManager {
     });
   }
 
-  public addAccessKey(friendlyName: string, ttl?: number): Promise<AccessKey> {
+  public addAccessKey(friendlyName: string, ttl?: number, apps?: string[]): Promise<AccessKey> {
     if (!friendlyName) {
       throw new Error("A name must be specified when adding an access key.");
     }
@@ -119,14 +125,37 @@ class AccountManager {
       ttl,
     };
 
+    // Only sent when asked for, so the request is unchanged otherwise.
+    if (apps && apps.length) {
+      accessKeyRequest.apps = apps;
+    }
+
     return this.post(urlEncode(["/accessKeys/"]), JSON.stringify(accessKeyRequest), /*expectResponseBody=*/ true).then(
       (response: JsonResponse) => {
-        return {
+        const accessKey: AccessKey = {
           createdTime: response.body.accessKey.createdTime,
           expires: response.body.accessKey.expires,
           key: response.body.accessKey.name,
           name: response.body.accessKey.friendlyName,
         };
+        if (response.body.accessKey.apps) {
+          accessKey.apps = response.body.accessKey.apps;
+        }
+
+        // A server without app-scoped keys ignores "apps" and creates a key for the whole
+        // account: remove that key rather than hand out more access than was asked for.
+        if (accessKeyRequest.apps && !accessKey.apps) {
+          return this.removeAccessKey(friendlyName)
+            .catch((): void => null)
+            .then(() => {
+              throw new Error(
+                `This server does not support access keys limited to apps, so the key was not created. ` +
+                  `(If "${friendlyName}" still appears in "access-key ls", remove it: it has access to the whole account.)`
+              );
+            });
+        }
+
+        return accessKey;
       }
     );
   }
@@ -146,12 +175,20 @@ class AccountManager {
       const accessKeys: AccessKey[] = [];
 
       res.body.accessKeys.forEach((serverAccessKey: ServerAccessKey) => {
-        !serverAccessKey.isSession &&
-          accessKeys.push({
-            createdTime: serverAccessKey.createdTime,
-            expires: serverAccessKey.expires,
-            name: serverAccessKey.friendlyName,
-          });
+        if (serverAccessKey.isSession) {
+          return;
+        }
+
+        const accessKey: AccessKey = {
+          createdTime: serverAccessKey.createdTime,
+          expires: serverAccessKey.expires,
+          name: serverAccessKey.friendlyName,
+        };
+        if (serverAccessKey.apps) {
+          accessKey.apps = serverAccessKey.apps;
+        }
+
+        accessKeys.push(accessKey);
       });
 
       return accessKeys;
@@ -240,12 +277,42 @@ class AccountManager {
     return this.get(urlEncode([`/apps/${appName}/collaborators`])).then((res: JsonResponse) => res.body.collaborators);
   }
 
-  public addCollaborator(appName: string, email: string): Promise<void> {
+  public addCollaborator(appName: string, email: string, permission?: string): Promise<void> {
     return this.post(
       urlEncode([`/apps/${appName}/collaborators/${email}`]),
-      /*requestBody=*/ null,
+      // Without a role the request has no body, as before (the server adds a Collaborator).
+      /*requestBody=*/ permission ? JSON.stringify({ permission }) : null,
       /*expectResponseBody=*/ false
-    ).then(() => null);
+    ).then((): Promise<void> => {
+      if (!permission || permission === "Collaborator") {
+        return null;
+      }
+
+      // A server without roles ignores the body and adds a Collaborator (write access): check,
+      // and undo it rather than grant more than was asked for.
+      return this.getCollaborators(appName).then((collaborators: CollaboratorMap) => {
+        const addedEmail: string = Object.keys(collaborators || {}).find(
+          (candidate: string) => candidate.toLowerCase() === email.toLowerCase()
+        );
+        const granted: string = addedEmail && collaborators[addedEmail].permission;
+        if (granted === permission) {
+          return null;
+        }
+
+        return this.removeCollaborator(appName, addedEmail || email)
+          .catch((): void => null)
+          .then(() => {
+            throw new Error(
+              `This server does not support the "${permission}" role, so "${email}" was not added. ` +
+                `(Check "collaborator ls ${appName}" and remove them if they are still listed.)`
+            );
+          });
+      });
+    });
+  }
+
+  public updateCollaboratorPermission(appName: string, email: string, permission: string): Promise<void> {
+    return this.patch(urlEncode([`/apps/${appName}/collaborators/${email}`]), JSON.stringify({ permission })).then(() => null);
   }
 
   public removeCollaborator(appName: string, email: string): Promise<void> {
@@ -277,6 +344,64 @@ class AccountManager {
       urlEncode([`/apps/${appName}/deployments/${oldDeploymentName}`]),
       JSON.stringify({ name: newDeploymentName })
     ).then(() => null);
+  }
+
+  public updateDeploymentSettings(appName: string, deploymentName: string, settings: DeploymentSettings): Promise<Deployment> {
+    return this.patch(
+      urlEncode([`/apps/${appName}/deployments/${deploymentName}`]),
+      JSON.stringify(settings),
+      /*expectResponseBody=*/ true
+    ).then((res: JsonResponse) => {
+      const deployment: Deployment = res.body.deployment;
+      // A server without deployment settings ignores them and still answers 200.
+      const applied: boolean =
+        (settings.requirePromotion === undefined || !!deployment.requirePromotion === settings.requirePromotion) &&
+        (settings.requireAccessKey === undefined || !!deployment.requireAccessKey === settings.requireAccessKey) &&
+        (settings.autoDisable === undefined || !!deployment.autoDisable === !!settings.autoDisable);
+      if (!applied) {
+        throw new Error("This server does not support deployment settings; nothing was changed.");
+      }
+
+      return deployment;
+    });
+  }
+
+  // Webhooks
+
+  public getWebhooks(appName: string): Promise<Webhook[]> {
+    return this.get(urlEncode([`/apps/${appName}/webhooks`])).then((res: JsonResponse) => res.body.webhooks);
+  }
+
+  public addWebhook(appName: string, url: string, events?: string[], description?: string): Promise<Webhook> {
+    const body: any = { url };
+    if (events && events.length) {
+      body.events = events;
+    }
+
+    if (description) {
+      body.description = description;
+    }
+
+    return this.post(urlEncode([`/apps/${appName}/webhooks`]), JSON.stringify(body), /*expectResponseBody=*/ true).then(
+      (res: JsonResponse) => res.body.webhook
+    );
+  }
+
+  public removeWebhook(appName: string, webhookId: string): Promise<void> {
+    return this.del(urlEncode([`/apps/${appName}/webhooks/${webhookId}`])).then(() => null);
+  }
+
+  public testWebhook(appName: string, webhookId: string): Promise<WebhookTestResult> {
+    return this.post(urlEncode([`/apps/${appName}/webhooks/${webhookId}/test`]), /*requestBody=*/ null, /*expectResponseBody=*/ true).then(
+      (res: JsonResponse) => res.body.result
+    );
+  }
+
+  // Audit log
+
+  public getAuditLog(appName: string, limit?: number): Promise<AuditEntry[]> {
+    const query: string = limit ? `?limit=${encodeURIComponent(String(limit))}` : "";
+    return this.get(urlEncode([`/apps/${appName}/audit`]) + query).then((res: JsonResponse) => res.body.entries);
   }
 
   public removeDeployment(appName: string, deploymentName: string): Promise<void> {
@@ -321,7 +446,8 @@ class AccountManager {
           });
       });
 
-      getPackageFilePromise.then((packageFile: PackageFile) => {
+      getPackageFilePromise
+        .then((packageFile: PackageFile) => {
         const file: any = fs.createReadStream(packageFile.path);
         request
           .attach("package", file)
@@ -334,7 +460,11 @@ class AccountManager {
           })
           .end((err: any, res: superagent.Response) => {
             if (packageFile.isTemporary) {
-              fs.unlinkSync(packageFile.path);
+              try {
+                fs.unlinkSync(packageFile.path);
+              } catch (unlinkError) {
+                // Leave a temporary file behind rather than hide the release result.
+              }
             }
 
             if (err) {
@@ -363,7 +493,8 @@ class AccountManager {
               }
             }
           });
-      });
+        })
+        .catch((error: any) => reject(error));
     });
   }
 
@@ -412,9 +543,10 @@ class AccountManager {
           }
 
           const baseDirectoryPath = path.dirname(directoryPath);
-          const fileName: string = this.generateRandomFilename(15) + ".zip";
+          // In the temp folder, not the current folder, which may be read-only or under version control.
+          const zipFilePath: string = path.join(os.tmpdir(), this.generateRandomFilename(15) + ".zip");
           const zipFile = new yazl.ZipFile();
-          const writeStream: fs.WriteStream = fs.createWriteStream(fileName);
+          const writeStream: fs.WriteStream = fs.createWriteStream(zipFilePath);
 
           zipFile.outputStream
             .pipe(writeStream)
@@ -422,9 +554,7 @@ class AccountManager {
               reject(error);
             })
             .on("close", (): void => {
-              filePath = path.join(process.cwd(), fileName);
-
-              resolve({ isTemporary: true, path: filePath });
+              resolve({ isTemporary: true, path: zipFilePath });
             });
 
           for (let i = 0; i < files.length; ++i) {
@@ -481,12 +611,26 @@ class AccountManager {
     return this.makeApiRequest("del", endpoint, /*requestBody=*/ null, expectResponseBody, /*contentType=*/ null);
   }
 
+  // GET requests change nothing, so they are retried after a network error or a temporary
+  // gateway error (502, 503, 504). Other methods are never retried.
+  private static GET_RETRY_DELAYS_MS: number[] = [500, 1500];
+
+  private static isRetriableGetFailure(err: any, res: superagent.Response): boolean {
+    const status: number = (res && res.status) || (err && err.status);
+    if (!status) {
+      return !!err; // network error: no response at all
+    }
+
+    return status === 502 || status === 503 || status === 504;
+  }
+
   private makeApiRequest(
     method: string,
     endpoint: string,
     requestBody: string,
     expectResponseBody: boolean,
-    contentType: string
+    contentType: string,
+    attempt: number = 0
   ): Promise<JsonResponse> {
     return Promise<JsonResponse>((resolve, reject, notify) => {
       let request: superagent.Request<any> = (<any>superagent)[method](this._serverUrl + endpoint);
@@ -502,6 +646,14 @@ class AccountManager {
       }
 
       request.end((err: any, res: superagent.Response) => {
+        const retryDelay: number = AccountManager.GET_RETRY_DELAYS_MS[attempt];
+        if (method === "get" && retryDelay !== undefined && AccountManager.isRetriableGetFailure(err, res)) {
+          setTimeout(() => {
+            this.makeApiRequest(method, endpoint, requestBody, expectResponseBody, contentType, attempt + 1).then(resolve, reject);
+          }, retryDelay);
+          return;
+        }
+
         if (err) {
           reject(this.getCodePushError(err, res));
           return;

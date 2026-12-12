@@ -2,13 +2,17 @@
 // Licensed under the MIT License.
 
 import * as express from "express";
+import * as fs from "fs";
+import * as os from "os";
 import multer = require("multer");
 
 const UPLOAD_SIZE_LIMIT_MB: number = parseInt(process.env.UPLOAD_SIZE_LIMIT_MB) || 200;
 
 function getAttachUploadFileFunction(maxFileSizeMb: number): express.RequestHandler {
+  // Stream uploads to a temp file instead of holding up to the whole size limit in memory.
+  // The handler owns the file from then on and must delete it (see removeUploadedFiles).
   return multer({
-    storage: multer.memoryStorage(),
+    dest: os.tmpdir(),
     limits: {
       fileSize: maxFileSizeMb * 1048576,
     },
@@ -40,6 +44,25 @@ export function getFileWithField(req: Express.Request, field: string): Express.M
   }
 
   return null;
+}
+
+/**
+ * Delete every file multer stored on disk for this request. Safe to call more than once.
+ */
+export function removeUploadedFiles(req: Express.Request): void {
+  const files: any = req.files;
+  if (!files) {
+    return;
+  }
+
+  for (const i in files) {
+    const filePath: string = files[i] && files[i].path;
+    if (filePath) {
+      fs.unlink(filePath, (): void => {
+        // Ignore errors: the file may already be gone.
+      });
+    }
+  }
 }
 
 export function createTempFileFromBuffer(buffer: Buffer): string {

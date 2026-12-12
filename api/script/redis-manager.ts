@@ -18,7 +18,15 @@ export interface DeploymentMetrics {
   [labelStatus: string]: number;
 }
 
-export module Utilities {
+export interface DailyDeploymentMetrics {
+  date: string; // YYYY-MM-DD (UTC)
+  metrics: DeploymentMetrics;
+}
+
+// Per-day counters are kept this long; the totals (DeploymentMetrics) are kept forever as before.
+export const DAILY_METRICS_RETENTION_DAYS = 35;
+
+export namespace Utilities {
   export function isValidDeploymentStatus(status: string): boolean {
     return status === DEPLOYMENT_SUCCEEDED || status === DEPLOYMENT_FAILED || status === DOWNLOADED;
   }
@@ -43,6 +51,19 @@ export module Utilities {
     return "deploymentKey:" + deploymentKey;
   }
 
+  export function getCacheGenerationKey(expiryKey: string): string {
+    return "cacheGeneration:" + expiryKey;
+  }
+
+  // Per-day copy of the label status counters, e.g. "deploymentKeyLabelsDaily:<key>:2026-12-12".
+  export function getDeploymentKeyLabelsDailyHash(deploymentKey: string, date: string): string {
+    return "deploymentKeyLabelsDaily:" + deploymentKey + ":" + date;
+  }
+
+  export function getUtcDate(time: number = Date.now()): string {
+    return new Date(time).toISOString().slice(0, 10);
+  }
+
   export function getDeploymentKeyLabelsHash(deploymentKey: string): string {
     return "deploymentKeyLabels:" + deploymentKey;
   }
@@ -56,13 +77,16 @@ class PromisifiedRedisClient {
   // An incomplete set of promisified versions of the original redis methods
   public del: (...key: string[]) => Promise<number> = null;
   public execBatch: (redisBatchClient: any) => Promise<any[]> = null;
+  public eval: (...args: any[]) => Promise<any> = null;
   public exists: (...key: string[]) => Promise<number> = null;
   public expire: (key: string, seconds: number) => Promise<number> = null;
+  public get: (key: string) => Promise<string> = null;
   public hdel: (key: string, field: string) => Promise<number> = null;
   public hget: (key: string, field: string) => Promise<string> = null;
   public hgetall: (key: string) => Promise<any> = null;
   public hincrby: (key: string, field: string, value: number) => Promise<number> = null;
   public hset: (key: string, field: string, value: string) => Promise<number> = null;
+  public incr: (key: string) => Promise<number> = null;
   public ping: (payload?: any) => Promise<any> = null;
   public quit: () => Promise<void> = null;
   public select: (databaseNumber: number) => Promise<void> = null;
@@ -98,6 +122,18 @@ class PromisifiedRedisClient {
 export class RedisManager {
   private static DEFAULT_EXPIRY: number = 3600; // one hour, specified in seconds
   private static METRICS_DB: number = 1;
+
+  // KEYS[1]: cache hash, KEYS[2]: generation key
+  // ARGV[1]: url, ARGV[2]: response, ARGV[3]: expected generation ("" = don't check), ARGV[4]: expiry in seconds
+  private static SET_CACHED_RESPONSE_SCRIPT: string = `
+    if ARGV[3] ~= "" and (redis.call("GET", KEYS[2]) or "0") ~= ARGV[3] then
+      return 0
+    end
+    redis.call("HSET", KEYS[1], ARGV[1], ARGV[2])
+    if redis.call("TTL", KEYS[1]) < 0 then
+      redis.call("EXPIRE", KEYS[1], ARGV[4])
+    end
+    return 1`;
 
   private _opsClient: redis.RedisClient;
   private _promisifiedOpsClient: PromisifiedRedisClient;
@@ -170,30 +206,48 @@ export class RedisManager {
   }
 
   /**
-   * Set a response in redis cache for given expiryKey and url.
-   * @param expiryKey: An identifier that you can later use to expire the cached response
-   * @param url: The url of the request to cache
-   * @param response: The response to cache
+   * Get the current cache generation for an expiryKey. Read it before building a
+   * response from storage and pass it to setCachedResponse, so that a response
+   * built before an invalidation is not written back into the cache.
+   * @return The generation, or null if the cache is disabled
    */
-  public setCachedResponse(expiryKey: string, url: string, response: CacheableResponse): Promise<void> {
+  public getCacheGeneration(expiryKey: string): Promise<string> {
     if (!this.isEnabled) {
       return Promise.resolve(null);
     }
 
-    // Store response in cache with a timed expiry
-    const serializedResponse: string = JSON.stringify(response);
-    let isNewKey: boolean;
     return this._promisifiedOpsClient
-      .exists(expiryKey)
-      .then((isExisting: number) => {
-        isNewKey = !isExisting;
-        return this._promisifiedOpsClient.hset(expiryKey, url, serializedResponse);
-      })
-      .then(() => {
-        if (isNewKey) {
-          return this._promisifiedOpsClient.expire(expiryKey, RedisManager.DEFAULT_EXPIRY);
-        }
-      })
+      .get(Utilities.getCacheGenerationKey(expiryKey))
+      .then((generation: string) => generation || "0");
+  }
+
+  /**
+   * Set a response in redis cache for given expiryKey and url.
+   * The write and the expiry are done atomically in one script, so the cache hash can
+   * never be left without a TTL. When a generation is given, the write is skipped if the
+   * cache was invalidated after that generation was read.
+   * @param expiryKey: An identifier that you can later use to expire the cached response
+   * @param url: The url of the request to cache
+   * @param response: The response to cache
+   * @param generation: The value getCacheGeneration returned before the response was built
+   */
+  public setCachedResponse(expiryKey: string, url: string, response: CacheableResponse, generation?: string): Promise<void> {
+    if (!this.isEnabled) {
+      return Promise.resolve(null);
+    }
+
+    const serializedResponse: string = JSON.stringify(response);
+    return this._promisifiedOpsClient
+      .eval(
+        RedisManager.SET_CACHED_RESPONSE_SCRIPT,
+        2,
+        expiryKey,
+        Utilities.getCacheGenerationKey(expiryKey),
+        url,
+        serializedResponse,
+        generation || "",
+        RedisManager.DEFAULT_EXPIRY
+      )
       .then(() => {});
   }
 
@@ -207,7 +261,14 @@ export class RedisManager {
     const hash: string = Utilities.getDeploymentKeyLabelsHash(deploymentKey);
     const field: string = Utilities.getLabelStatusField(label, status);
 
-    return this._setupMetricsClientPromise.then(() => this._promisifiedMetricsClient.hincrby(hash, field, 1)).then(() => {});
+    return this._setupMetricsClientPromise
+      .then(() => {
+        const batchClient: any = (<any>this._metricsClient).batch();
+        batchClient.hincrby(hash, field, 1);
+        this.addDailyIncrement(batchClient, deploymentKey, field, 1);
+        return this._promisifiedMetricsClient.execBatch(batchClient);
+      })
+      .then(() => {});
   }
 
   public clearMetricsForDeploymentKey(deploymentKey: string): Promise<void> {
@@ -215,11 +276,21 @@ export class RedisManager {
       return Promise.resolve(null);
     }
 
+    // The per-day hashes go too: labels restart at v1 after a clear, and old daily counts
+    // would otherwise be reported under the new releases' labels until they expire.
+    const dailyHashes: string[] = [];
+    for (let i = 0; i <= DAILY_METRICS_RETENTION_DAYS; i++) {
+      dailyHashes.push(
+        Utilities.getDeploymentKeyLabelsDailyHash(deploymentKey, Utilities.getUtcDate(Date.now() - i * 24 * 60 * 60 * 1000))
+      );
+    }
+
     return this._setupMetricsClientPromise
       .then(() =>
         this._promisifiedMetricsClient.del(
           Utilities.getDeploymentKeyLabelsHash(deploymentKey),
-          Utilities.getDeploymentKeyClientsHash(deploymentKey)
+          Utilities.getDeploymentKeyClientsHash(deploymentKey),
+          ...dailyHashes
         )
       )
       .then(() => {});
@@ -261,6 +332,7 @@ export class RedisManager {
         const currentLabelDeploymentSucceededField: string = Utilities.getLabelStatusField(currentLabel, DEPLOYMENT_SUCCEEDED);
         batchClient.hincrby(currentDeploymentKeyLabelsHash, currentLabelActiveField, /* incrementBy */ 1);
         batchClient.hincrby(currentDeploymentKeyLabelsHash, currentLabelDeploymentSucceededField, /* incrementBy */ 1);
+        this.addDailyIncrement(batchClient, currentDeploymentKey, currentLabelDeploymentSucceededField, 1);
 
         if (previousDeploymentKey && previousLabel) {
           const previousDeploymentKeyLabelsHash: string = Utilities.getDeploymentKeyLabelsHash(previousDeploymentKey);
@@ -271,6 +343,46 @@ export class RedisManager {
         return this._promisifiedMetricsClient.execBatch(batchClient);
       })
       .then(() => {});
+  }
+
+  // Adds a per-day counter increment (with its expiry) to a batch.
+  private addDailyIncrement(batchClient: any, deploymentKey: string, field: string, incrementBy: number): void {
+    if (!field) {
+      return;
+    }
+
+    const dailyHash: string = Utilities.getDeploymentKeyLabelsDailyHash(deploymentKey, Utilities.getUtcDate());
+    batchClient.hincrby(dailyHash, field, incrementBy);
+    batchClient.expire(dailyHash, DAILY_METRICS_RETENTION_DAYS * 24 * 60 * 60);
+  }
+
+  /** Per-day label status counters for the last `days` days (UTC), oldest first. */
+  public getDailyMetrics(deploymentKey: string, days: number): Promise<DailyDeploymentMetrics[]> {
+    if (!this.isEnabled) {
+      return Promise.resolve([]);
+    }
+
+    const dates: string[] = [];
+    for (let i = days - 1; i >= 0; i--) {
+      dates.push(Utilities.getUtcDate(Date.now() - i * 24 * 60 * 60 * 1000));
+    }
+
+    return this._setupMetricsClientPromise
+      .then(() => {
+        const batchClient: any = (<any>this._metricsClient).batch();
+        dates.forEach((date: string) => batchClient.hgetall(Utilities.getDeploymentKeyLabelsDailyHash(deploymentKey, date)));
+        return this._promisifiedMetricsClient.execBatch(batchClient);
+      })
+      .then((results: any[]) =>
+        dates.map((date: string, index: number) => {
+          const metrics: DeploymentMetrics = {};
+          const raw: any = results[index] || {};
+          Object.keys(raw).forEach((field: string) => {
+            metrics[field] = parseInt(raw[field], 10) || 0;
+          });
+          return { date, metrics };
+        })
+      );
   }
 
   public removeDeploymentKeyClientActiveLabel(deploymentKey: string, clientUniqueId: string) {
@@ -289,7 +401,12 @@ export class RedisManager {
   public invalidateCache(expiryKey: string): Promise<void> {
     if (!this.isEnabled) return Promise.resolve(null);
 
-    return this._promisifiedOpsClient.del(expiryKey).then(() => {});
+    // Bump the generation before deleting, so that an update check that read storage
+    // before this point cannot write its stale response back into the cache.
+    return this._promisifiedOpsClient
+      .incr(Utilities.getCacheGenerationKey(expiryKey))
+      .then(() => this._promisifiedOpsClient.del(expiryKey))
+      .then(() => {});
   }
 
   // For unit tests only

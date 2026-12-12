@@ -1765,6 +1765,39 @@ function managementTests(): void {
         PATCH(url, toPatch, done, 204);
       });
 
+      it("can clear a release description", (done) => {
+        const url: string = "/apps/" + otherApp.name + "/deployments/" + otherDeployment.name + "/release";
+        PATCH(url, { packageInfo: { description: "" } }, () => {
+          const historyUrl: string = "/apps/" + otherApp.name + "/deployments/" + otherDeployment.name + "/history";
+          GET(historyUrl, (response: any) => {
+            const history: restTypes.Package[] = response.history;
+            assert.equal(history[history.length - 1].description, "");
+            done();
+          });
+        });
+      });
+
+      it("keeps both changes when two releases are patched at the same time", (done) => {
+        const url: string = "/apps/" + otherApp.name + "/deployments/" + otherDeployment.name + "/release";
+        let pending = 2;
+        const onPatched = (): void => {
+          if (--pending > 0) {
+            return;
+          }
+
+          const historyUrl: string = "/apps/" + otherApp.name + "/deployments/" + otherDeployment.name + "/history";
+          GET(historyUrl, (response: any) => {
+            const history: restTypes.Package[] = response.history;
+            assert.equal(getPackageFromHistory(history, "v1").description, "patched v1");
+            assert.equal(getPackageFromHistory(history, "v2").description, "patched v2");
+            done();
+          });
+        };
+
+        PATCH(url, { packageInfo: { label: "v1", description: "patched v1" } }, onPatched);
+        PATCH(url, { packageInfo: { label: "v2", description: "patched v2" } }, onPatched);
+      });
+
       it("can patch release to a different appVersion", (done) => {
         const url: string = "/apps/" + otherApp.name + "/deployments/" + otherDeployment.name + "/release";
         const toPatch: restTypes.PackageInfo = {
@@ -1873,6 +1906,33 @@ function managementTests(): void {
           .catch(done);
       });
 
+      it("default rollback picks the previous release for the same binary version", (done) => {
+        const url: string = "/apps/" + app.name + "/deployments/" + deployment.name + "/rollback";
+        const otherVersionPackage: storage.Package = testUtils.makePackage();
+        otherVersionPackage.description = "release for 2.0.0";
+        otherVersionPackage.appVersion = "2.0.0";
+
+        const badPackage: storage.Package = testUtils.makePackage();
+        badPackage.description = "bad release for 1.0.0";
+        badPackage.appVersion = "1.0.0";
+
+        storage
+          .commitPackage(account.id, app.id, deployment.id, otherVersionPackage)
+          .then(() => storage.commitPackage(account.id, app.id, deployment.id, badPackage))
+          .then(() => {
+            POST(url, /*body=*/ {}, () => {
+              GET("/apps/" + app.name + "/deployments/" + deployment.name, (response: any) => {
+                const restPackage: restTypes.Package = response.deployment.package;
+                assert.equal(restPackage.description, packageDescription);
+                assert.equal(restPackage.appVersion, "1.0.0");
+                assert.equal(restPackage.originalLabel, "v1");
+                done();
+              });
+            });
+          })
+          .catch(done);
+      });
+
       it("rolls back to specific label", (done) => {
         const url: string = "/apps/" + app.name + "/deployments/" + deployment.name + "/rollback/v1";
         const secondPackage: storage.Package = testUtils.makePackage();
@@ -1901,7 +1961,7 @@ function managementTests(): void {
           .catch(done);
       });
 
-      it("can rollback to disabled release", (done) => {
+      it("returns 409 when the target release is disabled", (done) => {
         const url: string = "/apps/" + app.name + "/deployments/" + deployment.name + "/rollback/v2";
         const secondPackage: storage.Package = testUtils.makePackage();
         secondPackage.description = "newPackageDescription";
@@ -1918,13 +1978,35 @@ function managementTests(): void {
             return storage.commitPackage(account.id, app.id, deployment.id, thirdPackage);
           })
           .then(() => {
+            POST(url, /*body=*/ {}, done, null, 409);
+          })
+          .catch(done);
+      });
+
+      it("default rollback skips disabled releases and publishes the target enabled", (done) => {
+        const url: string = "/apps/" + app.name + "/deployments/" + deployment.name + "/rollback";
+        const secondPackage: storage.Package = testUtils.makePackage();
+        secondPackage.description = "disabledPackage";
+        secondPackage.appVersion = "1.0.0";
+        secondPackage.isDisabled = true;
+
+        const thirdPackage: storage.Package = testUtils.makePackage();
+        thirdPackage.description = "badPackage";
+        thirdPackage.appVersion = "1.0.0";
+
+        storage
+          .commitPackage(account.id, app.id, deployment.id, secondPackage)
+          .then(() => {
+            return storage.commitPackage(account.id, app.id, deployment.id, thirdPackage);
+          })
+          .then(() => {
             POST(url, /*body=*/ {}, () => {
               GET("/apps/" + app.name + "/deployments/" + deployment.name, (response: any) => {
                 const restPackage: restTypes.Package = response.deployment.package;
-                assert.equal(restPackage.description, secondPackage.description);
+                assert.equal(restPackage.description, packageDescription);
                 assert.equal(restPackage.releaseMethod, "Rollback");
-                assert.equal(restPackage.isDisabled, true);
-                assert.equal(restPackage.originalLabel, "v2");
+                assert.equal(restPackage.originalLabel, "v1");
+                assert.equal(restPackage.isDisabled, false);
                 done();
               });
             });
@@ -2233,6 +2315,10 @@ function managementTests(): void {
   }
 
   // This function wraps the Supertest setup for a simple PATCH to update an item
+  function getPackageFromHistory(history: restTypes.Package[], label: string): restTypes.Package {
+    return history.filter((appPackage: restTypes.Package) => appPackage.label === label)[0];
+  }
+
   function PATCH(url: string, objToSend: any, callback: () => void, statusCode = 200 /* OK */): void {
     request(server || serverUrl)
       .patch(url)

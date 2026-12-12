@@ -5,7 +5,9 @@ import AccountManager = require("./management-sdk");
 const childProcess = require("child_process");
 import debugCommand from "./commands/debug";
 import * as fs from "fs";
-import * as chalk from "chalk";
+// chalk 5+ is an ES module: require() returns its namespace.
+import chalkModule = require("chalk");
+const chalk = chalkModule.default;
 const g2js = require("gradle-to-js/lib/parser");
 import * as moment from "moment";
 const opener = require("opener");
@@ -15,7 +17,7 @@ const plist = require("plist");
 const progress = require("progress");
 const prompt = require("prompt");
 import * as Q from "q";
-const rimraf = require("rimraf");
+const { rimraf } = require("rimraf");
 import * as semver from "semver";
 const Table = require("cli-table");
 const which = require("which");
@@ -27,20 +29,30 @@ import {
   AccessKey,
   Account,
   App,
+  AuditEntry,
   CodePushError,
   CollaboratorMap,
   CollaboratorProperties,
   Deployment,
   DeploymentMetrics,
+  DeploymentSettings,
   Headers,
   Package,
   PackageInfo,
   Session,
   UpdateMetrics,
+  Webhook,
+  WebhookTestResult,
 } from "../script/types";
 import {
   getAndroidHermesEnabled,
   getiOSHermesEnabled,
+  getBuildGradlePath,
+  getGradlePropertiesCandidates,
+  getReactNativeCliPath,
+  getReactNativeVersion,
+  isKotlinGradleFile,
+  readGradleDefaultConfigValue,
   runHermesEmitBinaryCommand,
   isValidVersion
 } from "./react-native-utils";
@@ -121,8 +133,12 @@ export const confirm = (message: string = "Are you sure?"): Promise<boolean> => 
 };
 
 function accessKeyAdd(command: cli.IAccessKeyAddCommand): Promise<void> {
-  return sdk.addAccessKey(command.name, command.ttl).then((accessKey: AccessKey) => {
+  return sdk.addAccessKey(command.name, command.ttl, command.apps).then((accessKey: AccessKey) => {
     log(`Successfully created the "${command.name}" access key: ${accessKey.key}`);
+    if (accessKey.apps && accessKey.apps.length) {
+      log(`The key can only be used for these apps: ${accessKey.apps.join(", ")}.`);
+    }
+
     log("Make sure to save this key value somewhere safe, since you won't be able to view it from the CLI again!");
   });
 }
@@ -239,9 +255,171 @@ function appTransfer(command: cli.IAppTransferCommand): Promise<void> {
 
 function addCollaborator(command: cli.ICollaboratorAddCommand): Promise<void> {
   throwForInvalidEmail(command.email);
+  const role: string = command.role ? normalizeCollaboratorRole(command.role) : undefined;
 
-  return sdk.addCollaborator(command.appName, command.email).then((): void => {
-    log('Successfully added "' + command.email + '" as a collaborator to the app "' + command.appName + '".');
+  return sdk.addCollaborator(command.appName, command.email, role).then((): void => {
+    const asWhat: string = role === AccountManager.AppPermission.VIEWER ? "a viewer (read-only)" : "a collaborator";
+    log('Successfully added "' + command.email + '" as ' + asWhat + ' to the app "' + command.appName + '".');
+  });
+}
+
+function normalizeCollaboratorRole(role: string): string {
+  switch ((role || "").toLowerCase()) {
+    case "collaborator":
+      return AccountManager.AppPermission.COLLABORATOR;
+    case "viewer":
+      return AccountManager.AppPermission.VIEWER;
+    default:
+      throw new Error(`"${role}" is not a valid role. Use "Collaborator" or "Viewer".`);
+  }
+}
+
+function collaboratorRole(command: cli.ICollaboratorRoleCommand): Promise<void> {
+  throwForInvalidEmail(command.email);
+  const role: string = normalizeCollaboratorRole(command.role);
+
+  return sdk.updateCollaboratorPermission(command.appName, command.email, role).then((): void => {
+    log(`Successfully changed the role of "${command.email}" on the app "${command.appName}" to ${role}.`);
+  });
+}
+
+function deploymentSettings(command: cli.IDeploymentSettingsCommand): Promise<void> {
+  throwForInvalidOutputFormat(command.format);
+  const settings: DeploymentSettings = {};
+
+  if (isCommandOptionSpecified(command.requirePromotion)) {
+    settings.requirePromotion = command.requirePromotion;
+  }
+
+  if (isCommandOptionSpecified(command.requireAccessKey)) {
+    settings.requireAccessKey = command.requireAccessKey;
+  }
+
+  if (command.noAutoDisable) {
+    if (isCommandOptionSpecified(command.autoDisableRate) || isCommandOptionSpecified(command.autoDisableMinReports)) {
+      throw new Error("--noAutoDisable cannot be combined with --autoDisableRate or --autoDisableMinReports.");
+    }
+
+    settings.autoDisable = null;
+  } else if (isCommandOptionSpecified(command.autoDisableRate)) {
+    const rate: number = Number(command.autoDisableRate);
+    if (!(rate > 0 && rate <= 100)) {
+      throw new Error("--autoDisableRate must be a percentage greater than 0 and at most 100 (e.g. 20).");
+    }
+
+    settings.autoDisable = { failureRate: rate / 100 };
+    if (isCommandOptionSpecified(command.autoDisableMinReports)) {
+      const minReports: number = Number(command.autoDisableMinReports);
+      if (!Number.isInteger(minReports) || minReports < 1) {
+        throw new Error("--autoDisableMinReports must be a whole number of at least 1.");
+      }
+
+      settings.autoDisable.minReports = minReports;
+    }
+  } else if (isCommandOptionSpecified(command.autoDisableMinReports)) {
+    throw new Error("--autoDisableMinReports needs --autoDisableRate.");
+  }
+
+  // Nothing to change: show the current settings.
+  const request: Promise<Deployment> = Object.keys(settings).length
+    ? sdk.updateDeploymentSettings(command.appName, command.deploymentName, settings)
+    : sdk.getDeployment(command.appName, command.deploymentName);
+
+  return request.then((deployment: Deployment): void => {
+    const current = {
+      requirePromotion: !!deployment.requirePromotion,
+      requireAccessKey: !!deployment.requireAccessKey,
+      autoDisable: deployment.autoDisable || null,
+    };
+
+    if (command.format === "json") {
+      printJson(current);
+      return;
+    }
+
+    if (Object.keys(settings).length) {
+      log(`Successfully updated the settings of the "${command.deploymentName}" deployment.`);
+    }
+
+    log(`Only promoted releases:   ${current.requirePromotion ? "yes" : "no"}`);
+    log(`Only access keys (no login sessions): ${current.requireAccessKey ? "yes" : "no"}`);
+    log(
+      `Auto-disable:             ${
+        current.autoDisable
+          ? `when ${Math.round(current.autoDisable.failureRate * 1000) / 10}% of installs fail (after ${current.autoDisable.minReports} reports; needs Redis on the server)`
+          : "off"
+      }`
+    );
+  });
+}
+
+function webhookAdd(command: cli.IWebhookAddCommand): Promise<void> {
+  return sdk.addWebhook(command.appName, command.url, command.events, command.description).then((webhook: Webhook): void => {
+    log(`Successfully added the webhook ${webhook.id} to the app "${command.appName}".`);
+    log(`Signing secret: ${webhook.secret}`);
+    log("Save the secret now: it is used to verify deliveries (Standard Webhooks) and won't be shown again.");
+  });
+}
+
+function webhookList(command: cli.IWebhookListCommand): Promise<void> {
+  throwForInvalidOutputFormat(command.format);
+
+  return sdk.getWebhooks(command.appName).then((webhooks: Webhook[]): void => {
+    if (command.format === "json") {
+      printJson(webhooks);
+      return;
+    }
+
+    printTable(["ID", "URL", "Events", "Created"], (dataSource: any[]): void => {
+      webhooks.forEach((webhook: Webhook) => {
+        dataSource.push([webhook.id, webhook.url, (webhook.events || []).join(", "), formatDate(webhook.createdTime)]);
+      });
+    });
+  });
+}
+
+function webhookRemove(command: cli.IWebhookRemoveCommand): Promise<void> {
+  return confirm().then((wasConfirmed: boolean): Promise<void> => {
+    if (wasConfirmed) {
+      return sdk.removeWebhook(command.appName, command.webhookId).then((): void => {
+        log(`Successfully removed the webhook ${command.webhookId}.`);
+      });
+    }
+
+    log("Webhook removal cancelled.");
+  });
+}
+
+function webhookTest(command: cli.IWebhookTestCommand): Promise<void> {
+  return sdk.testWebhook(command.appName, command.webhookId).then((result: WebhookTestResult): void => {
+    if (result.ok) {
+      log(`The test event was delivered (HTTP ${result.statusCode}).`);
+    } else {
+      throw new Error(`The test event was not accepted: ${result.statusCode ? "HTTP " + result.statusCode : result.error}.`);
+    }
+  });
+}
+
+function auditList(command: cli.IAuditListCommand): Promise<void> {
+  throwForInvalidOutputFormat(command.format);
+
+  return sdk.getAuditLog(command.appName, command.limit).then((entries: AuditEntry[]): void => {
+    if (command.format === "json") {
+      printJson(entries);
+      return;
+    }
+
+    printTable(["Time", "Action", "By", "Deployment", "Label"], (dataSource: any[]): void => {
+      entries.forEach((entry: AuditEntry) => {
+        dataSource.push([
+          formatDate(entry.time),
+          entry.action,
+          entry.actorEmail || entry.accountId,
+          entry.deploymentName || "",
+          entry.label || "",
+        ]);
+      });
+    });
   });
 }
 
@@ -279,14 +457,23 @@ function deleteConnectionInfoCache(printMessage: boolean = true): void {
 
 function deleteFolder(folderPath: string): Promise<void> {
   return Promise<void>((resolve, reject, notify) => {
-    rimraf(folderPath, (err: any) => {
-      if (err) {
-        reject(err);
-      } else {
-        resolve(<void>null);
-      }
-    });
+    // A literal path, as rimraf 2 treated an existing path. Glob parsing would break Windows paths
+    // (backslash is glob's escape character) and paths containing [], {} and similar.
+    rimraf(folderPath).then(() => resolve(<void>null), reject);
   });
+}
+
+// Deletes the React Native bundler caches in the temp folder (`${os.tmpdir()}/react-*`) without
+// parsing the temp folder's path as a glob pattern.
+function deleteTempReactFolders(): Promise<void> {
+  const tempDir: string = os.tmpdir();
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(tempDir).filter((name: string) => name.startsWith("react-"));
+  } catch (e) {
+    // An unreadable temp folder has nothing to clean up.
+  }
+  return names.reduce((chain: Promise<void>, name: string) => chain.then(() => deleteFolder(path.join(tempDir, name))), Q<void>(null));
 }
 
 function deploymentAdd(command: cli.IDeploymentAddCommand): Promise<void> {
@@ -431,6 +618,20 @@ function deserializeConnectionInfo(): ILoginConnectionInfo {
   }
 }
 
+/**
+ * Login from CODE_PUSH_ACCESS_KEY (and CODE_PUSH_SERVER_URL), e.g. for CI jobs, or undefined if
+ * no access key is set.
+ */
+export function getEnvironmentConnectionInfo(): ILoginConnectionInfo {
+  const accessKey: string = (process.env.CODE_PUSH_ACCESS_KEY || "").trim();
+  if (!accessKey) {
+    return undefined;
+  }
+
+  const serverUrl: string = (process.env.CODE_PUSH_SERVER_URL || "").trim();
+  return serverUrl ? { accessKey, customServerUrl: serverUrl } : { accessKey };
+}
+
 export function execute(command: cli.ICommand) {
   connectionInfo = deserializeConnectionInfo();
 
@@ -451,6 +652,13 @@ export function execute(command: cli.ICommand) {
       // Must be logged in
       default:
         if (!!sdk) break; // Used by unit tests to skip authentication
+
+        // For CI: an access key from the environment, used only when there is no saved login.
+        // Never for logout, which would remove the key's session on the server.
+        if (!connectionInfo && command.type !== cli.CommandType.logout && getEnvironmentConnectionInfo()) {
+          connectionInfo = getEnvironmentConnectionInfo();
+          log(chalk.gray("Using the access key from the CODE_PUSH_ACCESS_KEY environment variable."));
+        }
 
         if (!connectionInfo) {
           throw new Error(
@@ -552,6 +760,27 @@ export function execute(command: cli.ICommand) {
 
       case cli.CommandType.sessionRemove:
         return sessionRemove(<cli.ISessionRemoveCommand>command);
+
+      case cli.CommandType.collaboratorRole:
+        return collaboratorRole(<cli.ICollaboratorRoleCommand>command);
+
+      case cli.CommandType.deploymentSettings:
+        return deploymentSettings(<cli.IDeploymentSettingsCommand>command);
+
+      case cli.CommandType.webhookAdd:
+        return webhookAdd(<cli.IWebhookAddCommand>command);
+
+      case cli.CommandType.webhookList:
+        return webhookList(<cli.IWebhookListCommand>command);
+
+      case cli.CommandType.webhookRemove:
+        return webhookRemove(<cli.IWebhookRemoveCommand>command);
+
+      case cli.CommandType.webhookTest:
+        return webhookTest(<cli.IWebhookTestCommand>command);
+
+      case cli.CommandType.auditList:
+        return auditList(<cli.IAuditListCommand>command);
 
       case cli.CommandType.whoami:
         return whoami(command);
@@ -672,7 +901,11 @@ function printAppList(format: string, apps: App[]): void {
 }
 
 function getCollaboratorDisplayName(email: string, collaboratorProperties: CollaboratorProperties): string {
-  return collaboratorProperties.permission === AccountManager.AppPermission.OWNER ? email + chalk.magenta(" (Owner)") : email;
+  if (collaboratorProperties.permission === AccountManager.AppPermission.OWNER) {
+    return email + chalk.magenta(" (Owner)");
+  }
+
+  return collaboratorProperties.permission === AccountManager.AppPermission.VIEWER ? email + chalk.cyan(" (Viewer)") : email;
 }
 
 function printCollaboratorsList(format: string, collaborators: CollaboratorMap): void {
@@ -894,7 +1127,9 @@ function getReactNativeProjectAppVersion(command: cli.IReleaseReactCommand, proj
       }
     }
 
-    const plistContents = fs.readFileSync(resolvedPlistFile).toString();
+    // plist 5 (xmldom 0.9) rejects a byte order mark or whitespace before the XML declaration,
+    // which plist 3 accepted.
+    const plistContents = fs.readFileSync(resolvedPlistFile).toString().replace(/^\uFEFF/, "").trimStart();
 
     let parsedPlist;
 
@@ -921,23 +1156,16 @@ function getReactNativeProjectAppVersion(command: cli.IReleaseReactCommand, proj
       throw new Error(`The "CFBundleShortVersionString" key doesn't exist within the "${resolvedPlistFile}" file.`);
     }
   } else if (command.platform === "android") {
-    let buildGradlePath: string = path.join("android", "app");
-    if (command.gradleFile) {
-      buildGradlePath = command.gradleFile;
-    }
-    if (fs.lstatSync(buildGradlePath).isDirectory()) {
-      buildGradlePath = path.join(buildGradlePath, "build.gradle");
-    }
+    // build.gradle, or build.gradle.kts when there is no build.gradle.
+    const buildGradlePath: string = getBuildGradlePath(command.gradleFile);
 
-    if (fileDoesNotExistOrIsDirectory(buildGradlePath)) {
-      throw new Error(`Unable to find gradle file "${buildGradlePath}".`);
-    }
+    const parsedGradle: Promise<any> = isKotlinGradleFile(buildGradlePath)
+      ? Q(readKotlinGradleVersionName(buildGradlePath))
+      : g2js.parseFile(buildGradlePath).catch(() => {
+          throw new Error(`Unable to parse the "${buildGradlePath}" file. Please ensure it is a well-formed Gradle file.`);
+        });
 
-    return g2js
-      .parseFile(buildGradlePath)
-      .catch(() => {
-        throw new Error(`Unable to parse the "${buildGradlePath}" file. Please ensure it is a well-formed Gradle file.`);
-      })
+    return parsedGradle
       .then((buildGradle: any) => {
         let versionName: string = null;
 
@@ -985,10 +1213,17 @@ function getReactNativeProjectAppVersion(command: cli.IReleaseReactCommand, proj
 
         // The version property isn't a valid semver string
         // so we assume it is a reference to a property variable.
-        const propertyName = appVersion.replace("project.", "");
+        // From the raw expression: Kotlin lookups need their double quotes.
+        const propertyName = getGradlePropertyReferenceName(versionName);
         const propertiesFileName = "gradle.properties";
 
+        // The usual locations first, then gradle.properties from the module up to the Gradle root.
         const knownLocations = [path.join("android", "app", propertiesFileName), path.join("android", propertiesFileName)];
+        getGradlePropertiesCandidates(buildGradlePath).forEach((candidate: string) => {
+          if (!knownLocations.some((known: string) => path.resolve(known) === candidate)) {
+            knownLocations.push(candidate);
+          }
+        });
 
         // Search for gradle properties across all `gradle.properties` files
         let propertiesFile: string = null;
@@ -1114,7 +1349,8 @@ function printAccessKeys(format: string, keys: AccessKey[]): void {
       }
 
       function keyToTableRow(key: AccessKey, dim: boolean): string[] {
-        const row: string[] = [key.name, key.createdTime ? formatDate(key.createdTime) : "", formatDate(key.expires)];
+        const name: string = key.apps && key.apps.length ? `${key.name} (apps: ${key.apps.join(", ")})` : key.name;
+        const row: string[] = [name, key.createdTime ? formatDate(key.createdTime) : "", formatDate(key.expires)];
 
         if (dim) {
           row.forEach((col: string, index: number) => {
@@ -1264,12 +1500,46 @@ export const release = (command: cli.IReleaseCommand): Promise<void> => {
     .catch((err: CodePushError) => releaseErrorHandler(err, command));
 };
 
+/** versionName from a Kotlin DSL Gradle file, shaped like the Groovy parser's result. */
+function readKotlinGradleVersionName(buildGradlePath: string): any {
+  let content: string;
+  try {
+    content = fs.readFileSync(buildGradlePath, "utf-8");
+  } catch (error) {
+    throw new Error(`Unable to read the "${buildGradlePath}" file.`);
+  }
+
+  const versionName: string = readGradleDefaultConfigValue(content, "versionName");
+  return versionName ? { android: { defaultConfig: { versionName } } } : {};
+}
+
+/**
+ * The gradle.properties key a versionName expression refers to: VERSION_NAME, project.VERSION_NAME,
+ * property("VERSION_NAME"), findProperty("VERSION_NAME") as String, extra["VERSION_NAME"] as String,
+ * providers.gradleProperty("VERSION_NAME").get(), ...
+ */
+export function getGradlePropertyReferenceName(expression: string): string {
+  const trimmed: string = expression.trim();
+  // Only when the whole expression is a single property lookup; anything more (e.g.
+  // property("X") + "-beta") is left as is, so it fails instead of targeting the wrong version.
+  const lookup: RegExpMatchArray = trimmed.match(
+    /^(?:(?:rootProject|project)\.)?(?:providers\.)?(?:property|findProperty|gradleProperty|extra|properties)\s*[(\[]\s*["']([A-Za-z0-9_.\-]+)["']\s*[)\]](?:\.get\(\))?(?:\s+as\s+String\??)?$/
+  );
+  if (lookup) {
+    return lookup[1];
+  }
+
+  // As before: a bare name or project.NAME.
+  return trimmed.replace("project.", "").replace(/"/g, "");
+}
+
 export const releaseReact = (command: cli.IReleaseReactCommand): Promise<void> => {
   let bundleName: string = command.bundleName;
   let entryFile: string = command.entryFile;
   const outputFolder: string = command.outputDir || path.join(os.tmpdir(), "CodePush");
   const platform: string = (command.platform = command.platform.toLowerCase());
   const releaseCommand: cli.IReleaseCommand = <any>command;
+  let isHermesEnabled: boolean = false;
   // Check for app and deployment exist before releasing an update.
   // This validation helps to save about 1 minute or more in case user has typed wrong app or deployment name.
   return (
@@ -1300,13 +1570,15 @@ export const releaseReact = (command: cli.IReleaseReactCommand): Promise<void> =
             throw new Error('The "package.json" file in the CWD does not have the "name" field set.');
           }
 
-          if (!projectPackageJson.dependencies["react-native"]) {
-            throw new Error("The project in the CWD is not a React Native project.");
-          }
         } catch (error) {
           throw new Error(
             'Unable to find or read "package.json" in the CWD. The "release-react" command must be executed in a React Native project folder.'
           );
+        }
+
+        // react-native may be listed in dependencies or (e.g. in some monorepos) devDependencies.
+        if (!getReactNativeVersion()) {
+          throw new Error("The project in the CWD is not a React Native project.");
         }
 
         if (!entryFile) {
@@ -1342,7 +1614,19 @@ export const releaseReact = (command: cli.IReleaseReactCommand): Promise<void> =
       })
       // This is needed to clear the react native bundler cache:
       // https://github.com/facebook/react-native/issues/4289
-      .then(() => deleteFolder(`${os.tmpdir()}/react-*`))
+      .then(() => deleteTempReactFolders())
+      .then(async () => {
+        if (command.useHermes && command.disableHermes) {
+          throw new Error("--useHermes and --disableHermes cannot be used together.");
+        }
+
+        // Decided before bundling, as the bundle is built differently for Hermes.
+        isHermesEnabled =
+          !command.disableHermes &&
+          (command.useHermes ||
+            (platform === "android" && (await getAndroidHermesEnabled(command.gradleFile))) || // Check if we have to run hermes to compile JS to Byte Code if Hermes is enabled in build.gradle and we're releasing an Android build
+            (platform === "ios" && (await getiOSHermesEnabled(command.podFile)))); // Check if we have to run hermes to compile JS to Byte Code if Hermes is enabled in Podfile and we're releasing an iOS build
+      })
       .then(() =>
         runReactNativeBundleCommand(
           bundleName,
@@ -1354,11 +1638,6 @@ export const releaseReact = (command: cli.IReleaseReactCommand): Promise<void> =
         )
       )
       .then(async () => {
-        const isHermesEnabled =
-        command.useHermes ||
-        (platform === "android" && (await getAndroidHermesEnabled(command.gradleFile))) || // Check if we have to run hermes to compile JS to Byte Code if Hermes is enabled in build.gradle and we're releasing an Android build
-        (platform === "ios" && (await getiOSHermesEnabled(command.podFile))); // Check if we have to run hermes to compile JS to Byte Code if Hermes is enabled in Podfile and we're releasing an iOS build
-
         if (isHermesEnabled) {
           log(chalk.cyan("\nRunning hermes compiler...\n"));
           await runHermesEmitBinaryCommand(
@@ -1441,7 +1720,8 @@ export const runReactNativeBundleCommand = (
   entryFile: string,
   outputFolder: string,
   platform: string,
-  sourcemapOutput: string
+  sourcemapOutput: string,
+  extraBundleArgs?: string[]
 ): Promise<void> => {
   const reactNativeBundleArgs: string[] = [];
   const envNodeArgs: string = process.env.CODE_PUSH_NODE_ARGS;
@@ -1450,10 +1730,8 @@ export const runReactNativeBundleCommand = (
     Array.prototype.push.apply(reactNativeBundleArgs, envNodeArgs.trim().split(/\s+/));
   }
 
-  const isOldCLI = fs.existsSync(path.join("node_modules", "react-native", "local-cli", "cli.js"));
-
   Array.prototype.push.apply(reactNativeBundleArgs, [
-    isOldCLI ? path.join("node_modules", "react-native", "local-cli", "cli.js") : path.join("node_modules", "react-native", "cli.js"),
+    getReactNativeCliPath(),
     "bundle",
     "--assets-dest",
     outputFolder,
@@ -1469,6 +1747,10 @@ export const runReactNativeBundleCommand = (
 
   if (sourcemapOutput) {
     reactNativeBundleArgs.push("--sourcemap-output", sourcemapOutput);
+  }
+
+  if (extraBundleArgs && extraBundleArgs.length) {
+    Array.prototype.push.apply(reactNativeBundleArgs, extraBundleArgs);
   }
 
   log(chalk.cyan('Running "react-native bundle" command:\n'));
@@ -1487,6 +1769,7 @@ export const runReactNativeBundleCommand = (
     reactNativeBundleProcess.on("close", (exitCode: number) => {
       if (exitCode) {
         reject(new Error(`"react-native bundle" command exited with code ${exitCode}.`));
+        return;
       }
 
       resolve(<void>null);

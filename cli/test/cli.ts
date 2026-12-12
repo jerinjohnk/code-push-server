@@ -1188,7 +1188,7 @@ describe("CLI", () => {
     releaseHelperFunction(command, done, INVALID_RELEASE_FILE_ERROR_MESSAGE);
   });
 
-  it("release-react fails if CWD does not contain package.json", (done: Mocha.Done): void => {
+  it("release-react fails if package.json in the CWD has no react-native dependency", (done: Mocha.Done): void => {
     var command: cli.IReleaseReactCommand = {
       type: cli.CommandType.releaseReact,
       appName: "a",
@@ -1208,10 +1208,7 @@ describe("CLI", () => {
         done(new Error("Did not throw error."));
       })
       .catch((err) => {
-        assert.equal(
-          err.message,
-          'Unable to find or read "package.json" in the CWD. The "release-react" command must be executed in a React Native project folder.'
-        );
+        assert.equal(err.message, "The project in the CWD is not a React Native project.");
         sinon.assert.notCalled(release);
         sinon.assert.notCalled(spawn);
         done();

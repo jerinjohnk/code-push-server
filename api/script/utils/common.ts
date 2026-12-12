@@ -29,7 +29,7 @@ export function convertObjectToSnakeCase(obj: any): any {
   }, {} as any);
 }
 
-export async function streamToBuffer(readableStream: Readable): Promise<ArrayBuffer> {
+export async function streamToBuffer(readableStream: Readable): Promise<Buffer> {
   const buffers = [];
   for await (const data of readableStream) {
     buffers.push(data);

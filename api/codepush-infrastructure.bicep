@@ -53,7 +53,7 @@ resource webApp 'Microsoft.Web/sites@2022-03-01' = {
     siteConfig: {
       minTlsVersion: '1.2'
       alwaysOn: true
-      linuxFxVersion: 'NODE|18-lts'
+      linuxFxVersion: 'NODE|24-lts'
       scmType: 'LocalGit'
       appSettings: [
         { name: 'AZURE_STORAGE_ACCOUNT', value: storageAccount.name }
@@ -62,7 +62,7 @@ resource webApp 'Microsoft.Web/sites@2022-03-01' = {
         { name: 'GITHUB_CLIENT_SECRET', value: github_client_secret }
         { name: 'MICROSOFT_CLIENT_ID', value: microsoft_client_id }
         { name: 'MICROSOFT_CLIENT_SECRET', value: microsoft_client_secret }
-        { name: 'WEBSITE_NODE_DEFAULT_VERSION', value: '18-lts' }
+        { name: 'WEBSITE_NODE_DEFAULT_VERSION', value: '24-lts' }
         { name: 'SERVER_URL', value: serverUrl }
         { name: 'CORS_ORIGIN', value: serverUrl }
         { name: 'LOGGING', value: logging ? 'true' : 'false' }

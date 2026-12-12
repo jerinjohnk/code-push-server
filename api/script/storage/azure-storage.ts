@@ -19,7 +19,7 @@ import {
 } from "@azure/data-tables";
 import { isPrototypePollutionKey } from "./storage";
 
-module Keys {
+namespace Keys {
   // Can these symbols break us?
   const DELIMITER = " ";
   const LEAF_MARKER = "*";
@@ -155,6 +155,9 @@ interface DeploymentKeyPointer {
 interface AccessKeyPointer {
   accountId: string;
   expires: number;
+  // Recorded for keys created or updated by this version; missing on older pointers.
+  isSession?: boolean;
+  appScope?: string;
 }
 
 export class AzureStorage implements storage.Storage {
@@ -162,9 +165,18 @@ export class AzureStorage implements storage.Storage {
 
   private static HISTORY_BLOB_CONTAINER_NAME = "packagehistoryv1";
   private static MAX_PACKAGE_HISTORY_LENGTH = 50;
+  // Lease length for the package history lock (Azure allows 15-60s). Operations under the lock
+  // are a few storage round trips, well within this.
+  private static HISTORY_LOCK_LEASE_SECONDS = 60;
+  // How long to wait for another operation's lock before giving up with a 409.
+  private static HISTORY_LOCK_WAIT_MS = 30000;
   private static TABLE_NAME = "storagev2";
+  // Separate table for records added on top of the original data model (audit log, webhooks,
+  // idempotency), so the original table's hierarchical keys and queries stay untouched.
+  private static EXTENSION_TABLE_NAME = "codepushextras";
 
   private _tableClient: TableClient;
+  private _extensionTableClient: TableClient;
   private _blobService: BlobServiceClient;
   private _setupPromise: Promise<void>;
 
@@ -299,6 +311,49 @@ export class AzureStorage implements storage.Storage {
       .catch(AzureStorage.azureErrorHandler);
   }
 
+  public getAccessKeyAuthInfo(accessKey: string, resolveSessionFlag: boolean = false): Promise<storage.AccessKeyAuthInfo> {
+    const partitionKey: string = Keys.getShortcutAccessKeyPartitionKey(accessKey);
+    let info: storage.AccessKeyAuthInfo;
+
+    return this._setupPromise
+      .then(() => {
+        return this.retrieveByKey(partitionKey, "");
+      })
+      .then((pointer: AccessKeyPointer) => {
+        if (new Date().getTime() >= pointer.expires) {
+          throw storage.storageError(storage.ErrorCode.Expired, "The access key has expired.");
+        }
+
+        info = { accountId: pointer.accountId, isSession: pointer.isSession, scopedAppIds: AzureStorage.parseAppScope(pointer.appScope) };
+        if (info.isSession !== undefined || !resolveSessionFlag) {
+          return info;
+        }
+
+        // Older pointer: find the key's own entity (stored with the hashed key as its name).
+        const hashedName: string = utils.hashWithSHA256(accessKey);
+        return this.getAccessKeys(pointer.accountId).then((accessKeys: storage.AccessKey[]) => {
+          const match: storage.AccessKey = accessKeys.find((key: storage.AccessKey) => key.name === hashedName || key.name === accessKey);
+          info.isSession = !!(match && match.isSession);
+          return info;
+        });
+      })
+      .catch(AzureStorage.azureErrorHandler);
+  }
+
+  private static parseAppScope(appScope: string): string[] {
+    if (!appScope) {
+      return undefined;
+    }
+
+    try {
+      const appIds: any = JSON.parse(appScope);
+      // A malformed scope must never widen access: treat it as "no apps".
+      return Array.isArray(appIds) ? appIds.filter((appId: any) => typeof appId === "string") : [];
+    } catch (error) {
+      return [];
+    }
+  }
+
   public async addApp(accountId: string, app: storage.App): Promise<storage.App> {
     app = await storage.clone(app); // pass by value
     app.id = shortid.generate();
@@ -413,7 +468,8 @@ export class AzureStorage implements storage.Storage {
           );
         }
 
-        isTargetAlreadyCollaborator = AzureStorage.isCollaborator(app.collaborators, email);
+        // Any existing non-owner member (Collaborator or Viewer) already has the app pointer.
+        isTargetAlreadyCollaborator = !!app.collaborators[email];
 
         // Update the current owner to be a collaborator
         AzureStorage.setCollaboratorPermission(app.collaborators, requestingCollaboratorEmail, storage.Permissions.Collaborator);
@@ -440,7 +496,11 @@ export class AzureStorage implements storage.Storage {
       .catch(AzureStorage.azureErrorHandler);
   }
 
-  public addCollaborator(accountId: string, appId: string, email: string): Promise<void> {
+  public addCollaborator(accountId: string, appId: string, email: string, permission: string = storage.Permissions.Collaborator): Promise<void> {
+    if (permission !== storage.Permissions.Collaborator && permission !== storage.Permissions.Viewer) {
+      throw storage.storageError(storage.ErrorCode.Invalid, `A collaborator's permission must be "Collaborator" or "Viewer".`);
+    }
+
     return this._setupPromise
       .then(() => {
         const getAppPromise: Promise<storage.App> = this.getApp(accountId, appId, /*keepCollaboratorIds*/ true);
@@ -452,8 +512,38 @@ export class AzureStorage implements storage.Storage {
         email = account.email;
         return this.addCollaboratorWithPermissions(accountId, app, email, {
           accountId: account.id,
-          permission: storage.Permissions.Collaborator,
+          permission,
         });
+      })
+      .catch(AzureStorage.azureErrorHandler);
+  }
+
+  public updateCollaboratorPermission(accountId: string, appId: string, email: string, permission: string): Promise<void> {
+    if (permission !== storage.Permissions.Collaborator && permission !== storage.Permissions.Viewer) {
+      throw storage.storageError(storage.ErrorCode.Invalid, `A collaborator's permission must be "Collaborator" or "Viewer".`);
+    }
+
+    return this._setupPromise
+      .then(() => {
+        return this.getApp(accountId, appId, /*keepCollaboratorIds*/ true);
+      })
+      .then((app: storage.App) => {
+        // Match the email without regard to case, as accounts are looked up when adding.
+        const storedEmail: string = isPrototypePollutionKey(email)
+          ? null
+          : Object.keys(app.collaborators).find((candidate: string) => candidate.toLowerCase() === String(email).toLowerCase());
+        const collaborator: storage.CollaboratorProperties = storedEmail ? app.collaborators[storedEmail] : null;
+        if (!collaborator) {
+          throw storage.storageError(storage.ErrorCode.NotFound, "The given email is not a collaborator for this app.");
+        }
+
+        if (collaborator.permission === storage.Permissions.Owner) {
+          throw storage.storageError(storage.ErrorCode.Conflict, "The owner's permission can only be changed by transferring the app.");
+        }
+
+        collaborator.permission = permission;
+        delete collaborator.isCurrentAccount;
+        return this.updateAppWithPermission(accountId, app, /*updateCollaborator*/ true);
       })
       .catch(AzureStorage.azureErrorHandler);
   }
@@ -593,6 +683,14 @@ export class AzureStorage implements storage.Storage {
       .then(() => {
         return this.deleteHistoryBlob(deploymentId);
       })
+      .then(() => {
+        // Best effort: a leftover lock marker is harmless.
+        return this._blobService
+          .getContainerClient(AzureStorage.HISTORY_BLOB_CONTAINER_NAME)
+          .deleteBlob(AzureStorage.getHistoryLockBlobName(deploymentId))
+          .then(() => {})
+          .catch((): void => {});
+      })
       .catch(AzureStorage.azureErrorHandler);
   }
 
@@ -620,56 +718,55 @@ export class AzureStorage implements storage.Storage {
     appPackage = await storage.clone(appPackage); // pass by value
 
     let packageHistory: storage.Package[];
-    return this._setupPromise
-      .then(() => {
-        return this.getPackageHistoryFromBlob(deploymentId);
-      })
-      .then((history: storage.Package[]) => {
-        packageHistory = history;
-        appPackage.label = this.getNextLabel(packageHistory);
-        return this.getAccount(accountId);
-      })
-      .then((account: storage.Account) => {
-        appPackage.releasedBy = account.email;
+    return this.withPackageHistoryLock(deploymentId, () =>
+      this.getPackageHistoryFromBlob(deploymentId)
+        .then((history: storage.Package[]) => {
+          packageHistory = history;
+          appPackage.label = this.getNextLabel(packageHistory);
+          return this.getAccount(accountId);
+        })
+        .then((account: storage.Account) => {
+          appPackage.releasedBy = account.email;
 
-        // Remove the rollout value for the last package.
-        const lastPackage: storage.Package =
-          packageHistory && packageHistory.length ? packageHistory[packageHistory.length - 1] : null;
-        if (lastPackage) {
-          lastPackage.rollout = null;
-        }
+          // Remove the rollout value for the last package.
+          const lastPackage: storage.Package =
+            packageHistory && packageHistory.length ? packageHistory[packageHistory.length - 1] : null;
+          if (lastPackage) {
+            lastPackage.rollout = null;
+          }
 
-        packageHistory.push(appPackage);
+          packageHistory.push(appPackage);
 
-        if (packageHistory.length > AzureStorage.MAX_PACKAGE_HISTORY_LENGTH) {
-          packageHistory.splice(0, packageHistory.length - AzureStorage.MAX_PACKAGE_HISTORY_LENGTH);
-        }
+          if (packageHistory.length > AzureStorage.MAX_PACKAGE_HISTORY_LENGTH) {
+            packageHistory.splice(0, packageHistory.length - AzureStorage.MAX_PACKAGE_HISTORY_LENGTH);
+          }
 
-        const flatPackage: any = { id: deploymentId, package: JSON.stringify(appPackage) };
-        return this.mergeByAppHierarchy(flatPackage, appId, deploymentId);
-      })
-      .then(() => {
-        return this.uploadToHistoryBlob(deploymentId, JSON.stringify(packageHistory));
-      })
-      .then((): storage.Package => {
-        return appPackage;
-      })
-      .catch(AzureStorage.azureErrorHandler);
+          // Write the history blob first: it is what devices are served from and what the next
+          // label is computed from. If the table write below then fails, the next commit still
+          // gets a fresh label instead of reusing this one.
+          return this.uploadToHistoryBlob(deploymentId, JSON.stringify(packageHistory));
+        })
+        .then(() => {
+          const flatPackage: any = { id: deploymentId, package: JSON.stringify(appPackage) };
+          return this.mergeByAppHierarchy(flatPackage, appId, deploymentId);
+        })
+        .then((): storage.Package => {
+          return appPackage;
+        })
+    ).catch(AzureStorage.azureErrorHandler);
   }
 
   public clearPackageHistory(accountId: string, appId: string, deploymentId: string): Promise<void> {
-    return this._setupPromise
-      .then(() => {
-        return this.retrieveByAppHierarchy(appId, deploymentId);
-      })
-      .then((flatDeployment: any) => {
-        delete flatDeployment.package;
-        return this.updateByAppHierarchy(flatDeployment, appId, deploymentId);
-      })
-      .then(() => {
-        return this.uploadToHistoryBlob(deploymentId, JSON.stringify([]));
-      })
-      .catch(AzureStorage.azureErrorHandler);
+    return this.withPackageHistoryLock(deploymentId, () =>
+      this.retrieveByAppHierarchy(appId, deploymentId)
+        .then((flatDeployment: any) => {
+          delete flatDeployment.package;
+          return this.updateByAppHierarchy(flatDeployment, appId, deploymentId);
+        })
+        .then(() => {
+          return this.uploadToHistoryBlob(deploymentId, JSON.stringify([]));
+        })
+    ).catch(AzureStorage.azureErrorHandler);
   }
 
   public getPackageHistory(accountId: string, appId: string, deploymentId: string): Promise<storage.Package[]> {
@@ -686,15 +783,166 @@ export class AzureStorage implements storage.Storage {
       throw storage.storageError(storage.ErrorCode.Invalid, "Cannot clear package history from an update operation");
     }
 
+    // History blob first, then the table pointer (see commitPackage).
     return this._setupPromise
+      .then(() => {
+        return this.uploadToHistoryBlob(deploymentId, JSON.stringify(history));
+      })
       .then(() => {
         const flatDeployment: any = { id: deploymentId, package: JSON.stringify(history[history.length - 1]) };
         return this.mergeByAppHierarchy(flatDeployment, appId, deploymentId);
       })
-      .then(() => {
-        return this.uploadToHistoryBlob(deploymentId, JSON.stringify(history));
-      })
       .catch(AzureStorage.azureErrorHandler);
+  }
+
+  public async withPackageHistoryLock<T>(deploymentId: string, operation: () => Promise<T>): Promise<T> {
+    if (!deploymentId) throw new Error("No deployment id");
+
+    await this._setupPromise;
+
+    // The lock is a lease on a small marker blob next to the history blob. A lease is held by
+    // one client at a time across all server instances, and expires on its own if this process
+    // dies, so a crash can't leave the deployment locked.
+    const lockBlobClient = this._blobService
+      .getContainerClient(AzureStorage.HISTORY_BLOB_CONTAINER_NAME)
+      .getBlockBlobClient(AzureStorage.getHistoryLockBlobName(deploymentId));
+    const leaseClient = lockBlobClient.getBlobLeaseClient();
+    const deadline: number = Date.now() + AzureStorage.HISTORY_LOCK_WAIT_MS;
+    let retryDelayMs: number = 100;
+
+    for (;;) {
+      try {
+        await leaseClient.acquireLease(AzureStorage.HISTORY_LOCK_LEASE_SECONDS);
+        break;
+      } catch (error) {
+        if (error && error.statusCode === 404) {
+          // First lock on this deployment: create the marker blob. Never overwrite an existing
+          // one (it may be leased), and ignore losing the race to create it.
+          await lockBlobClient.upload("", 0, { conditions: { ifNoneMatch: "*" } }).catch((createError: any) => {
+            if (!createError || (createError.statusCode !== 409 && createError.statusCode !== 412)) {
+              throw createError;
+            }
+          });
+          continue;
+        }
+
+        if (!error || error.statusCode !== 409) {
+          throw error;
+        }
+
+        if (Date.now() >= deadline) {
+          throw storage.storageError(
+            storage.ErrorCode.Conflict,
+            "Another release operation on this deployment is still in progress. Please try again."
+          );
+        }
+
+        await new Promise((resolve) => setTimeout(resolve, retryDelayMs + Math.floor(Math.random() * 100)));
+        retryDelayMs = Math.min(retryDelayMs * 2, 2000);
+      }
+    }
+
+    // Renew the lease while the operation runs, so a slow operation keeps the lock.
+    const renewTimer = setInterval(() => {
+      leaseClient.renewLease().catch((error: any) => {
+        console.error(`Failed to renew the package history lock for deployment ${deploymentId}:`, error);
+      });
+    }, (AzureStorage.HISTORY_LOCK_LEASE_SECONDS * 1000) / 3);
+    if (renewTimer.unref) {
+      renewTimer.unref();
+    }
+
+    try {
+      return await operation();
+    } finally {
+      clearInterval(renewTimer);
+      await leaseClient.releaseLease().catch((error: any) => {
+        // The lease expires on its own; just log.
+        console.error(`Failed to release the package history lock for deployment ${deploymentId}:`, error);
+      });
+    }
+  }
+
+  private static getHistoryLockBlobName(deploymentId: string): string {
+    return `lock-${deploymentId}`;
+  }
+
+  public insertExtensionRecord(partitionKey: string, rowKey: string, data: any): Promise<void> {
+    return this._setupPromise
+      .then(() => this._extensionTableClient.createEntity({ partitionKey, rowKey, data: JSON.stringify(data) }))
+      .then(() => {})
+      .catch(AzureStorage.azureErrorHandler);
+  }
+
+  public getExtensionRecord(partitionKey: string, rowKey: string): Promise<storage.ExtensionRecord> {
+    return this._setupPromise
+      .then(() => this._extensionTableClient.getEntity<any>(partitionKey, rowKey))
+      .then((entity: any): storage.ExtensionRecord => AzureStorage.toExtensionRecord(entity))
+      .catch((error: any) => {
+        if (error && error.statusCode === 404) {
+          return null;
+        }
+
+        return AzureStorage.azureErrorHandler(error);
+      });
+  }
+
+  public updateExtensionRecord(partitionKey: string, rowKey: string, data: any, etag?: string): Promise<void> {
+    const entity = { partitionKey, rowKey, data: JSON.stringify(data) };
+    return this._setupPromise
+      .then(() =>
+        etag
+          ? this._extensionTableClient.updateEntity(entity, "Replace", { etag })
+          : this._extensionTableClient.upsertEntity(entity, "Replace")
+      )
+      .then(() => {})
+      .catch((error: any) => {
+        if (error && error.statusCode === 412) {
+          throw storage.storageError(storage.ErrorCode.Conflict, "The record was changed by another request.");
+        }
+
+        return AzureStorage.azureErrorHandler(error);
+      });
+  }
+
+  public deleteExtensionRecord(partitionKey: string, rowKey: string): Promise<void> {
+    return this._setupPromise
+      .then(() => this._extensionTableClient.deleteEntity(partitionKey, rowKey))
+      .then(() => {})
+      .catch((error: any) => {
+        if (error && error.statusCode === 404) {
+          return;
+        }
+
+        return AzureStorage.azureErrorHandler(error);
+      });
+  }
+
+  public async listExtensionRecords(partitionKey: string, limit: number): Promise<storage.ExtensionRecord[]> {
+    await this._setupPromise;
+    const records: storage.ExtensionRecord[] = [];
+    try {
+      const filter = `PartitionKey eq '${partitionKey.replace(/'/g, "''")}'`;
+      for await (const entity of this._extensionTableClient.listEntities<any>({ queryOptions: { filter } })) {
+        records.push(AzureStorage.toExtensionRecord(entity));
+        if (records.length >= limit) {
+          break;
+        }
+      }
+    } catch (error) {
+      return AzureStorage.azureErrorHandler(error);
+    }
+
+    return records;
+  }
+
+  private static toExtensionRecord(entity: any): storage.ExtensionRecord {
+    return {
+      partitionKey: entity.partitionKey,
+      rowKey: entity.rowKey,
+      data: entity.data ? JSON.parse(entity.data) : null,
+      etag: entity.etag,
+    };
   }
 
   public addBlob(blobId: string, stream: stream.Readable, streamLength: number): Promise<string> {
@@ -703,7 +951,11 @@ export class AzureStorage implements storage.Storage {
         return utils.streamToBuffer(stream);
       })
       .then((buffer) => {
-        return this._blobService.getContainerClient(AzureStorage.TABLE_NAME).uploadBlockBlob(blobId, buffer, buffer.byteLength);
+        // Blob names are random and never reused, so the content of a URL never changes and
+        // devices and CDNs may cache it for good.
+        return this._blobService.getContainerClient(AzureStorage.TABLE_NAME).uploadBlockBlob(blobId, buffer, buffer.byteLength, {
+          blobHTTPHeaders: { blobCacheControl: "public, max-age=31536000, immutable" },
+        });
       })
       .then(() => {
         return blobId;
@@ -735,7 +987,11 @@ export class AzureStorage implements storage.Storage {
       .then(() => {
         const partitionKey: string = Keys.getShortcutAccessKeyPartitionKey(accessKey.name);
         const rowKey: string = "";
-        const accessKeyPointer: AccessKeyPointer = { accountId, expires: accessKey.expires };
+        const accessKeyPointer: AccessKeyPointer = { accountId, expires: accessKey.expires, isSession: !!accessKey.isSession };
+        if (accessKey.appScope) {
+          accessKeyPointer.appScope = accessKey.appScope;
+        }
+
         const accessKeyPointerEntity: any = this.wrap(accessKeyPointer, partitionKey, rowKey);
         return this._tableClient.createEntity(accessKeyPointerEntity);
       })
@@ -834,10 +1090,18 @@ export class AzureStorage implements storage.Storage {
         return this._tableClient.updateEntity(entity);
       })
       .then(() => {
+        // Merge update: isSession and appScope are only written when known, so updating an
+        // older key keeps its pointer as it was.
         const newAccessKeyPointer: AccessKeyPointer = {
           accountId,
           expires: accessKey.expires,
         };
+        if (accessKey.isSession !== undefined) {
+          newAccessKeyPointer.isSession = !!accessKey.isSession;
+        }
+        if (accessKey.appScope) {
+          newAccessKeyPointer.appScope = accessKey.appScope;
+        }
 
         const accessKeyPointerEntity: any = this.wrap(
           newAccessKeyPointer,
@@ -857,6 +1121,7 @@ export class AzureStorage implements storage.Storage {
   private setup(accountName?: string, accountKey?: string): Promise<void> {
     let tableServiceClient: TableServiceClient;
     let tableClient: TableClient;
+    let extensionTableClient: TableClient;
     let blobServiceClient: BlobServiceClient;
 
     if (process.env.EMULATED) {
@@ -868,6 +1133,7 @@ export class AzureStorage implements storage.Storage {
 
       tableServiceClient = TableServiceClient.fromConnectionString(devConnectionString);
       tableClient = TableClient.fromConnectionString(devConnectionString, AzureStorage.TABLE_NAME);
+      extensionTableClient = TableClient.fromConnectionString(devConnectionString, AzureStorage.EXTENSION_TABLE_NAME);
       blobServiceClient = BlobServiceClient.fromConnectionString(devConnectionString);
     } else {
       if ((!accountName && !process.env.AZURE_STORAGE_ACCOUNT) || (!accountKey && !process.env.AZURE_STORAGE_ACCESS_KEY)) {
@@ -891,6 +1157,7 @@ export class AzureStorage implements storage.Storage {
         },
       });
       tableClient = new TableClient(tableServiceUrl, AzureStorage.TABLE_NAME, tableStorageCredential);
+      extensionTableClient = new TableClient(tableServiceUrl, AzureStorage.EXTENSION_TABLE_NAME, tableStorageCredential);
       blobServiceClient = new BlobServiceClient(blobServiceUrl, blobStorageCredential, {
         retryOptions: {
           maxTries: 4,
@@ -929,6 +1196,16 @@ export class AzureStorage implements storage.Storage {
         } else {
           throw error;
         }
+      })
+      .then(() => {
+        // createTable succeeds if the table already exists. A failure here only affects the
+        // extension features (audit log, webhooks, idempotency), so it must not stop the server.
+        return tableServiceClient.createTable(AzureStorage.EXTENSION_TABLE_NAME).catch((error: any) => {
+          console.error(`Could not create the "${AzureStorage.EXTENSION_TABLE_NAME}" table:`, error);
+        });
+      })
+      .then(() => {
+        this._extensionTableClient = extensionTableClient;
       });
   }
 
@@ -958,10 +1235,14 @@ export class AzureStorage implements storage.Storage {
 
   private getPackageHistoryFromBlob(blobId: string): Promise<storage.Package[]> {
     return new Promise<storage.Package[]>((resolve, reject) => {
+      // One download() request reads one version of the blob (its retries are pinned to that
+      // version's ETag). downloadToBuffer() reads the size first and then the content, so a
+      // history write in between (e.g. diff info added after a release) gave torn JSON and a 500.
       this._blobService
         .getContainerClient(AzureStorage.HISTORY_BLOB_CONTAINER_NAME)
         .getBlobClient(blobId)
-        .downloadToBuffer()
+        .download()
+        .then((response) => utils.streamToBuffer(response.readableStreamBody as stream.Readable))
         .then((blobContents: Buffer) => {
           const parsedContents = JSON.parse(blobContents.toString());
           resolve(parsedContents);
@@ -976,7 +1257,8 @@ export class AzureStorage implements storage.Storage {
     return new Promise<void>((resolve, reject) => {
       this._blobService
         .getContainerClient(AzureStorage.HISTORY_BLOB_CONTAINER_NAME)
-        .uploadBlockBlob(blobId, content, content.length)
+        // Byte length, not content.length: release notes can contain non-ASCII characters.
+        .uploadBlockBlob(blobId, content, Buffer.byteLength(content))
         .then(() => {
           resolve();
         })
@@ -1311,8 +1593,9 @@ export class AzureStorage implements storage.Storage {
       errorCodeRaw = parsedMessage["odata.error"].code;
       errorMessage = parsedMessage["odata.error"].message.value;
     } catch (error) {
-      errorCodeRaw = azureError.code || azureError.details.errorCode;
-      errorMessage = azureError.message;
+      // Not every error is an Azure RestError (e.g. a JSON parse error); don't throw a TypeError over it.
+      errorCodeRaw = azureError?.code || azureError?.details?.errorCode;
+      errorMessage = azureError?.message;
     }
 
     if (overrideMessage && overrideCondition === errorCodeRaw) {

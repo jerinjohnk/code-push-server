@@ -4,7 +4,14 @@
     "noImplicitAny": false,
     "target": "ES2022",
     "outDir": "./bin",
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "strict": false,
+    "esModuleInterop": false,
+    "ignoreDeprecations": "6.0",
+    "types": [
+      "node",
+      "mocha"
+    ]
   },
   "exclude": [
     "./bin",

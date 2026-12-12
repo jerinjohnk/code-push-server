@@ -3,12 +3,11 @@
 
 import * as api from "./api";
 import { AzureStorage } from "./storage/azure-storage";
-import { fileUploadMiddleware } from "./file-upload-manager";
 import { RedisManager } from "./redis-manager";
 import { Storage } from "./storage/storage";
 import { Response } from "express";
-const { DefaultAzureCredential } = require("@azure/identity");
-const { SecretClient } = require("@azure/keyvault-secrets");
+import { DefaultAzureCredential } from "@azure/identity";
+import { SecretClient } from "@azure/keyvault-secrets";
 
 import * as bodyParser from "body-parser";
 const domain = require("express-domain-middleware");
@@ -48,7 +47,7 @@ function bodyParserErrorHandler(err: any, req: express.Request, res: express.Res
 export function start(done: (err?: any, server?: express.Express, storage?: Storage) => void): void {
   let storage: Storage;
   let isKeyVaultConfigured: boolean;
-  let keyvaultClient: any;
+  let keyvaultClient: SecretClient;
 
   q<void>(null)
     .then(async () => {
@@ -62,9 +61,10 @@ export function start(done: (err?: any, server?: express.Express, storage?: Stor
         const vaultName = process.env.AZURE_KEYVAULT_ACCOUNT;
         const url = `https://${vaultName}.vault.azure.net`;
 
-        const keyvaultClient = new SecretClient(url, credential);
+        // Assigned to the outer variable: the refresh timer below reuses this client.
+        keyvaultClient = new SecretClient(url, credential);
         const secret = await keyvaultClient.getSecret(`storage-${process.env.AZURE_STORAGE_ACCOUNT}`);
-        storage = new AzureStorage(process.env.AZURE_STORAGE_ACCOUNT, secret);
+        storage = new AzureStorage(process.env.AZURE_STORAGE_ACCOUNT, secret.value);
       }
     })
     .then(() => {
@@ -129,6 +129,15 @@ export function start(done: (err?: any, server?: express.Express, storage?: Stor
       // If body-parser throws an error, catch it and return a 400 response.
       app.use(bodyParserErrorHandler);
 
+      // Express 5 leaves req.body undefined when no parser matched (a POST without a body or
+      // with another content type). Handlers read req.body.* as with Express 4, so default it.
+      app.use((req: express.Request, res: express.Response, next: (err?: any) => void): void => {
+        if (req.body === undefined) {
+          req.body = {};
+        }
+        next();
+      });
+
       // Before all other middleware to ensure all requests are tracked.
       app.use(appInsights.router());
 
@@ -166,7 +175,7 @@ export function start(done: (err?: any, server?: express.Express, storage?: Stor
         } else {
           app.use(auth.router());
         }
-        app.use(auth.authenticate, fileUploadMiddleware, api.management({ storage: storage, redisManager: redisManager }));
+        app.use(auth.authenticate, api.management({ storage: storage, redisManager: redisManager }));
       } else {
         app.use(auth.legacyRouter());
       }
@@ -179,14 +188,13 @@ export function start(done: (err?: any, server?: express.Express, storage?: Stor
         setInterval(() => {
           keyvaultClient
             .getSecret(`storage-${process.env.AZURE_STORAGE_ACCOUNT}`)
-            .then((secret: any) => {
-              return (<AzureStorage>storage).reinitialize(process.env.AZURE_STORAGE_ACCOUNT, secret);
+            .then((secret) => {
+              return (<AzureStorage>storage).reinitialize(process.env.AZURE_STORAGE_ACCOUNT, secret.value);
             })
             .catch((error: Error) => {
               console.error("Failed to reinitialize storage from Key Vault credentials");
-              appInsights.errorHandler(error);
-            })
-            .done();
+              appInsights.errorHandler(error, undefined, undefined, undefined);
+            });
         }, Number(process.env.REFRESH_CREDENTIALS_INTERVAL) || 24 * 60 * 60 * 1000 /*daily*/);
       }
 

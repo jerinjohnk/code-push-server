@@ -81,6 +81,7 @@ export class PackageDiffer {
       .then((diffBlobInfoList: DiffBlobInfo[]) => {
         // all done, delete the downloaded archive file.
         fs.unlinkSync(newFilePath);
+        newFilePath = null;
 
         if (diffBlobInfoList && diffBlobInfoList.length) {
           let diffPackageMap: storageTypes.PackageHashToBlobInfoMap = null;
@@ -96,7 +97,21 @@ export class PackageDiffer {
           return Promise.resolve<storageTypes.PackageHashToBlobInfoMap>(null);
         }
       })
-      .catch(diffErrorUtils.diffErrorHandler);
+      .catch((error: any) => {
+        if (newFilePath !== null) {
+          // The download may still be running if another step failed first, so wait
+          // for it before deleting the file. A failed download already cleaned up.
+          newReleaseFilePromise
+            .then((downloadedFilePath: string) => {
+              fs.unlink(downloadedFilePath, (): void => {
+                // Ignore errors: the file may not exist.
+              });
+            })
+            .catch((): void => {});
+        }
+
+        return diffErrorUtils.diffErrorHandler(error);
+      });
   }
 
   public generateDiffArchive(oldManifest: PackageManifest, newManifest: PackageManifest, newArchiveFilePath: string): Promise<string> {
@@ -118,9 +133,25 @@ export class PackageDiffer {
       const diffFilePath = path.join(PackageDiffer.WORK_DIRECTORY_PATH, "diff_" + PackageDiffer.randomString(20) + ".zip");
       const writeStream: stream.Writable = fs.createWriteStream(diffFilePath);
       const diffFile = new yazl.ZipFile();
+      let failed = false;
+      let closeZipFile: () => void = null;
+      // Rejects once and removes the partial diff file, so a failed diff leaves nothing behind.
+      const failDiff = (error: any): void => {
+        if (failed) return;
+        failed = true;
+        if (closeZipFile) closeZipFile();
+        diffFile.outputStream.unpipe(writeStream);
+        writeStream.destroy();
+        fs.unlink(diffFilePath, (): void => {
+          // Ignore errors: the file may not exist.
+        });
+        reject(error);
+      };
 
+      // A write error (e.g. a full disk) is emitted on the file stream; unhandled, it crashes the process.
+      writeStream.on("error", failDiff);
       diffFile.outputStream.pipe(writeStream).on("close", () => {
-        resolve(diffFilePath);
+        if (!failed) resolve(diffFilePath);
       });
 
       const json: string = JSON.stringify({ deletedFiles: diff.deletedFiles });
@@ -128,19 +159,31 @@ export class PackageDiffer {
       diffFile.addReadStream(readStream, PackageDiffer.MANIFEST_FILE_NAME);
 
       if (diff.newOrUpdatedEntries.size > 0) {
-        yauzl.open(newArchiveFilePath, (error?: any, zipFile?: yauzl.ZipFile) => {
+        // strictFileNames: reject backslash entry names, as yauzl 2 did (see hash-utils.ts).
+        yauzl.open(newArchiveFilePath, { strictFileNames: true }, (error?: any, zipFile?: yauzl.ZipFile) => {
           if (error) {
-            reject(error);
+            failDiff(error);
             return;
           }
 
-          let readStreamCounter = 0; // Counter to track the number of read streams
-          let readStreamError = null; // Error flag for read streams
+          // yazl copies the added streams one after another, so the diff can be closed as soon as
+          // every changed entry has been added. Waiting for yauzl's "close" and counting finished
+          // streams did not work: yauzl closes when the last raw stream ends, before its inflated
+          // stream does, so end() was never called and the diff hung.
+          let pendingOpens = 0; // openReadStream calls whose stream hasn't been added yet
+          let allEntriesSeen = false;
+          let ended = false;
+          closeZipFile = () => zipFile.close();
+          const fail = failDiff;
+          const endIfDone = (): void => {
+            if (!failed && !ended && allEntriesSeen && pendingOpens === 0) {
+              ended = true;
+              diffFile.end();
+            }
+          };
 
           zipFile
-            .on("error", (error: any): void => {
-              reject(error);
-            })
+            .on("error", fail)
             .on("entry", (entry: yauzl.Entry): void => {
               if (
                 !PackageDiffer.isEntryInMap(entry.fileName, /*hash*/ null, diff.newOrUpdatedEntries, /*requireContentMatch*/ false)
@@ -151,35 +194,23 @@ export class PackageDiffer {
                 diffFile.addEmptyDirectory(entry.fileName);
                 return;
               }
+
+              pendingOpens++;
               zipFile.openReadStream(entry, (error?: any, readStream?: stream.Readable) => {
+                pendingOpens--;
                 if (error) {
-                  reject(error);
+                  fail(error);
                   return;
                 }
 
-                readStreamCounter++;
-
-                readStream
-                  .on("error", (error: any): void => {
-                    readStreamError = error;
-                    reject(error);
-                  })
-                  .on("end", (): void => {
-                    readStreamCounter--;
-                  });
-
+                readStream.on("error", fail);
                 diffFile.addReadStream(readStream, entry.fileName);
+                endIfDone();
               });
             })
-            .on("close", (): void => {
-              if (readStreamCounter === 0) {
-                // All read streams have completed, no need to wait
-                if (readStreamError) {
-                  reject(readStreamError);
-                } else {
-                  diffFile.end();
-                }
-              }
+            .on("end", (): void => {
+              allEntriesSeen = true;
+              endIfDone();
             });
         });
       } else {
@@ -215,6 +246,8 @@ export class PackageDiffer {
             resolve(diffBlobInfo);
           })
           .catch((): void => {
+            // The device gets the full package instead; don't leave the diff file in the temp folder.
+            fs.unlink(diffArchiveFilePath, (): void => {});
             resolve(null);
           });
       });
@@ -250,11 +283,17 @@ export class PackageDiffer {
         } else {
           return Promise.resolve<DiffBlobInfo>(null);
         }
+      })
+      .catch((error: Error): DiffBlobInfo => {
+        // One older release that can't be diffed (e.g. its manifest can't be downloaded)
+        // must not stop the diffs for the others. Devices on it get the full package.
+        console.error(`Skipping diff from package ${appPackage.label || appPackage.packageHash}:`, error);
+        return null;
       });
   }
 
   private getManifest(appPackage: storageTypes.Package): Promise<PackageManifest> {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       if (!appPackage || !appPackage.manifestBlobUrl) {
         resolve(null);
         return;
@@ -263,22 +302,47 @@ export class PackageDiffer {
       const req: superagent.Request<any> = superagent.get(appPackage.manifestBlobUrl);
       const writeStream = new stream.Writable();
       let json = "";
+      let failed = false;
+      const fail = (error: Error): void => {
+        if (!failed) {
+          failed = true;
+          reject(error);
+        }
+      };
 
       writeStream._write = (data: string | Buffer, encoding: string, callback: Function): void => {
         json += (<Buffer>data).toString("utf8");
         callback();
       };
 
-      req.pipe(writeStream).on("finish", () => {
-        const manifest: PackageManifest = PackageManifest.deserialize(json);
+      // Without these handlers a network or HTTP error leaves the promise unsettled,
+      // and the diff job hangs forever.
+      req.on("error", fail);
+      req.on("response", (response: any) => {
+        // A connection reset while the body downloads is emitted here; unhandled, it crashes the process.
+        response.on("error", fail);
+        if (response.status >= 400) {
+          fail(new Error(`Downloading the manifest failed with HTTP ${response.status}.`));
+        }
+      });
+      writeStream.on("error", fail);
 
-        resolve(manifest);
+      req.pipe(writeStream).on("finish", () => {
+        if (failed) {
+          return;
+        }
+
+        try {
+          resolve(PackageManifest.deserialize(json));
+        } catch (error) {
+          fail(error);
+        }
       });
     });
   }
 
   private downloadArchiveFromUrl(url: string): Promise<string> {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       PackageDiffer.ensureWorkDirectoryExists();
 
       const downloadedArchiveFilePath = path.join(
@@ -287,9 +351,34 @@ export class PackageDiffer {
       );
       const writeStream: stream.Writable = fs.createWriteStream(downloadedArchiveFilePath);
       const req: request.Request<any> = request.get(url);
+      let failed = false;
+      const fail = (error: Error): void => {
+        if (failed) {
+          return;
+        }
+
+        failed = true;
+        writeStream.destroy();
+        fs.unlink(downloadedArchiveFilePath, (): void => {
+          // Ignore errors: the file may not exist.
+        });
+        reject(error);
+      };
+
+      req.on("error", fail);
+      req.on("response", (response: any) => {
+        // A connection reset while the body downloads is emitted here; unhandled, it crashes the process.
+        response.on("error", fail);
+        if (response.status >= 400) {
+          fail(new Error(`Downloading the package archive failed with HTTP ${response.status}.`));
+        }
+      });
+      writeStream.on("error", fail);
 
       req.pipe(writeStream).on("finish", () => {
-        resolve(downloadedArchiveFilePath);
+        if (!failed) {
+          resolve(downloadedArchiveFilePath);
+        }
       });
     });
   }
@@ -308,6 +397,9 @@ export class PackageDiffer {
     // Only pick the packages that are released before the new package to generate diffs.
     let foundNewPackageInHistory: boolean = false;
     const validPackages: storageTypes.Package[] = [];
+    // A diff is keyed by the source package hash, so releasing the same contents twice
+    // must not produce (and count) the same diff twice.
+    const seenPackageHashes = new Set<string>();
     for (let i = history.length - 1; i >= 0; i--) {
       if (!foundNewPackageInHistory) {
         foundNewPackageInHistory = history[i].label === newPackageLabel;
@@ -319,7 +411,8 @@ export class PackageDiffer {
       }
 
       const isMatchingAppVersion: boolean = PackageDiffer.isMatchingAppVersion(appVersion, history[i].appVersion);
-      if (isMatchingAppVersion && history[i].packageHash !== newPackageHash) {
+      if (isMatchingAppVersion && history[i].packageHash !== newPackageHash && !seenPackageHashes.has(history[i].packageHash)) {
+        seenPackageHashes.add(history[i].packageHash);
         validPackages.push(history[i]);
       }
     }

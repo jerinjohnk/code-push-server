@@ -12,7 +12,7 @@ import * as redis from "../script/redis-manager";
 import * as utils from "./utils";
 
 import { AzureStorage } from "../script/storage/azure-storage";
-import { UpdateCheckRequest } from "../script/types/rest-definitions";
+import { UpdateCheckRequest, UpdateCheckResponse } from "../script/types/rest-definitions";
 import { SDK_VERSION_HEADER } from "../script/utils/rest-headers";
 
 describe("Acquisition Rest API", () => {
@@ -121,7 +121,8 @@ describe("Acquisition Rest API", () => {
 
   describe("Get /health", () => {
     it("should be healthy if and only if correctly configured", (done) => {
-      const isProductionReady: boolean = storageInstance instanceof AzureStorage && redisManager && redisManager.isEnabled;
+      // Redis is optional: /health checks it only when it is configured.
+      const isProductionReady: boolean = storageInstance instanceof AzureStorage;
       const expectedStatusCode: number = isProductionReady || isAzureServer ? 200 : 500;
       request(server || serverUrl)
         .get("/health")
@@ -162,6 +163,23 @@ describe("Acquisition Rest API", () => {
         .get(
           "/updateCheck?" +
             queryString.stringify({
+              packageHash: requestParameters.packageHash,
+              appVersion: requestParameters.appVersion,
+            })
+        )
+        .expect(400)
+        .end(function (err: any, result: any) {
+          if (err) throw err;
+          done();
+        });
+    });
+
+    it("returns 400, not 500, for a repeated deploymentKey parameter", (done) => {
+      request(server || serverUrl)
+        .get(
+          "/updateCheck?" +
+            queryString.stringify({
+              deploymentKey: [requestParameters.deploymentKey, requestParameters.deploymentKey],
               packageHash: requestParameters.packageHash,
               appVersion: requestParameters.appVersion,
             })
@@ -1117,6 +1135,55 @@ describe("Acquisition Rest API", () => {
     });
   });
 
+  describe("Rollout", () => {
+    let rolloutDeployment: storage.Deployment;
+
+    before((): Promise<void> => {
+      rolloutDeployment = utils.makeStorageDeployment();
+      return storageInstance
+        .addDeployment(account.id, app.id, rolloutDeployment)
+        .then((deploymentId: string) => {
+          rolloutDeployment.id = deploymentId;
+          const completePackage: storage.Package = utils.makePackage();
+          completePackage.blobUrl = "http://www.server.com/rolloutBlob1";
+          completePackage.packageHash = "rolloutHash1";
+          completePackage.appVersion = "1.0.0";
+          return storageInstance.commitPackage(account.id, app.id, rolloutDeployment.id, completePackage);
+        })
+        .then(() => {
+          const rolloutPackage: storage.Package = utils.makePackage();
+          rolloutPackage.blobUrl = "http://www.server.com/rolloutBlob2";
+          rolloutPackage.packageHash = "rolloutHash2";
+          rolloutPackage.appVersion = "1.0.0";
+          rolloutPackage.rollout = 99;
+          return storageInstance.commitPackage(account.id, app.id, rolloutDeployment.id, rolloutPackage);
+        })
+        .then(() => {});
+    });
+
+    it("gives a client without a client id the complete release, not the rollout", (done) => {
+      // A missing client id used to become the string "undefined", so all such clients
+      // shared one rollout bucket.
+      request(server || serverUrl)
+        .get(
+          "/updateCheck?" +
+            queryString.stringify({
+              deploymentKey: rolloutDeployment.key,
+              appVersion: "1.0.0",
+              packageHash: "someOtherHash",
+            })
+        )
+        .expect(200)
+        .end((err: any, result: any): void => {
+          if (err) throw err;
+          const updateInfo: UpdateCheckResponse = JSON.parse(result.text).updateInfo;
+          assert.equal(updateInfo.isAvailable, true);
+          assert.equal(updateInfo.packageHash, "rolloutHash1");
+          done();
+        });
+    });
+  });
+
   describe("Metrics Tests", () => {
     beforeEach(() => {
       deployment = utils.makeStorageDeployment();
@@ -1432,6 +1499,20 @@ describe("Acquisition Rest API", () => {
     });
 
     describe("POST /reportStatus/download", () => {
+      it("returns 400, not 500, when the request has no body at all", async () => {
+        await request(server || serverUrl)
+          .post("/reportStatus/download")
+          .expect(400);
+        await request(server || serverUrl)
+          .post("/v0.1/public/codepush/report_status/deploy")
+          .expect(400);
+        await request(server || serverUrl)
+          .post("/reportStatus/deploy")
+          .set("Content-Type", "text/plain")
+          .send("x")
+          .expect(400);
+      });
+
       it("returns 400 if invalid json is sent", (done) => {
         request(server || serverUrl)
           .post("/reportStatus/download")

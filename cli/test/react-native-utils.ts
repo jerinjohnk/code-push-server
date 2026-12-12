@@ -8,7 +8,7 @@ import * as os from "os";
 import * as path from "path";
 import * as sinon from "sinon";
 import { EventEmitter } from "events";
-import { getAndroidHermesEnabled, runHermesEmitBinaryCommand } from "../script/react-native-utils";
+import { getAndroidHermesEnabled, getiOSHermesEnabled, runHermesEmitBinaryCommand } from "../script/react-native-utils";
 
 function getHermesOSBin(): string {
   switch (process.platform) {
@@ -135,6 +135,50 @@ describe("react-native-utils", () => {
     process.chdir(originalCwd);
     sandbox.restore();
     fs.rmSync(projectPath, { recursive: true, force: true });
+  });
+
+  describe("getiOSHermesEnabled", () => {
+    const modernPodfile = `
+require_relative '../node_modules/react-native/scripts/react_native_pods'
+target 'TestApp' do
+  config = use_native_modules!
+  use_react_native!(:path => config[:reactNativePath])
+end
+`;
+
+    function writeIosProject(podfile: string, reactNativeVersion: string = "0.76.0"): void {
+      writeReactNativeProject(projectPath, {}, reactNativeVersion);
+      writeFile(path.join(projectPath, "ios", "Podfile"), podfile);
+    }
+
+    // Same behavior as earlier CLI versions: only a literal `hermes_enabled => true` counts.
+    it("detects a literal hermes_enabled => true", () => {
+      writeIosProject(modernPodfile.replace("config[:reactNativePath])", "config[:reactNativePath], :hermes_enabled => true)"), "0.68.0");
+      assert.strictEqual(getiOSHermesEnabled(undefined), true);
+    });
+
+    it("respects an explicit hermes_enabled => false", () => {
+      writeIosProject(modernPodfile.replace("config[:reactNativePath])", "config[:reactNativePath], :hermes_enabled => false)"));
+      assert.strictEqual(getiOSHermesEnabled(undefined), false);
+    });
+
+    it("keeps plain JS for a Podfile that computes the flag, even with hermes-engine in Podfile.lock", () => {
+      // The Expo form used by apps already shipping plain-JS iOS releases: unchanged on upgrade.
+      writeIosProject(
+        modernPodfile.replace(
+          "config[:reactNativePath])",
+          "config[:reactNativePath], :hermes_enabled => podfile_properties['expo.jsEngine'] == nil || podfile_properties['expo.jsEngine'] == 'hermes')"
+        )
+      );
+      writeFile(path.join(projectPath, "ios", "Podfile.lock"), "PODS:\n  - hermes-engine (0.76.0)\n");
+      writeFile(path.join(projectPath, "ios", "Podfile.properties.json"), JSON.stringify({ "expo.jsEngine": "hermes" }));
+      assert.strictEqual(getiOSHermesEnabled(undefined), false);
+    });
+
+    it("keeps plain JS when the Podfile has no hermes flag", () => {
+      writeIosProject(modernPodfile);
+      assert.strictEqual(getiOSHermesEnabled(undefined), false);
+    });
   });
 
   it("detects Android Hermes from gradle.properties in React Native projects", async () => {

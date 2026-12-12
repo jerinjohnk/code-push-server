@@ -3,7 +3,7 @@
 
 import { UpdateCheckResponse, UpdateCheckRequest, DeploymentStatusReport, DownloadReport } from "../script/types/rest-definitions";
 
-export module Http {
+export namespace Http {
   export const enum Verb {
     GET,
     HEAD,

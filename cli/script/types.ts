@@ -12,7 +12,11 @@ export {
   Package,
   PackageInfo,
   AccessKey as ServerAccessKey,
+  AuditEntry,
+  DeploymentSettings,
   UpdateMetrics,
+  Webhook,
+  WebhookTestResult,
 } from "../script/types/rest-definitions";
 
 export interface CodePushError {
@@ -25,6 +29,8 @@ export interface AccessKey {
   expires: number;
   name: string;
   key?: string;
+  // Only for keys limited to some apps.
+  apps?: string[];
 }
 
 export interface Session {

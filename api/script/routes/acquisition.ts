@@ -13,6 +13,7 @@ import * as rolloutSelector from "../utils/rollout-selector";
 import * as storageTypes from "../storage/storage";
 import { UpdateCheckCacheResponse, UpdateCheckRequest, UpdateCheckResponse } from "../types/rest-definitions";
 import * as validationUtils from "../utils/validation";
+import * as autoDisable from "../utils/auto-disable";
 
 import * as q from "q";
 import * as queryString from "querystring";
@@ -27,8 +28,20 @@ export interface AcquisitionConfig {
 
 function getUrlKey(originalUrl: string): string {
   const obj: any = URL.parse(originalUrl, /*parseQueryString*/ true);
+  // The client id is only used for rollout selection, after the cached response is read.
+  // Leaving it in the key would give every device its own cache entry.
   delete obj.query.clientUniqueId;
+  delete obj.query.client_unique_id;
   return obj.pathname + "?" + queryString.stringify(obj.query);
+}
+
+/**
+ * Read a query parameter that the classic and the v0.1 API spell differently.
+ * Returns undefined, not the string "undefined", when neither is present or the value is empty.
+ */
+function getQueryParam(req: express.Request, camelCaseName: string, snakeCaseName: string): string {
+  const value: any = req.query[camelCaseName] || req.query[snakeCaseName];
+  return value ? String(value) : undefined;
 }
 
 function createResponseUsingStorage(
@@ -36,10 +49,13 @@ function createResponseUsingStorage(
   res: express.Response,
   storage: storageTypes.Storage
 ): Promise<redis.CacheableResponse> {
-  const deploymentKey: string = String(req.query.deploymentKey || req.query.deployment_key);
-  const appVersion: string = String(req.query.appVersion || req.query.app_version);
+  const deploymentKey: string = getQueryParam(req, "deploymentKey", "deployment_key");
+  const appVersion: string = getQueryParam(req, "appVersion", "app_version");
+  // Kept as the string "undefined" when missing, as before: getUpdatePackage treats a request
+  // with neither label nor hash as "running the latest release", which would stop it from
+  // marking the update mandatory when an older release in the history is mandatory.
   const packageHash: string = String(req.query.packageHash || req.query.package_hash);
-  const isCompanion: string = String(req.query.isCompanion || req.query.is_companion);
+  const isCompanion: string = getQueryParam(req, "isCompanion", "is_companion");
 
   const updateRequest: UpdateCheckRequest = {
     deploymentKey: deploymentKey,
@@ -132,9 +148,11 @@ export function getHealthRouter(config: AcquisitionConfig): express.Router {
     storage
       .checkHealth()
       .then(() => {
-        // code-push-server-standalone does not use redis, so we need to return true
-        // It seems that microsoft use the RedisManager internally, but before they open-sourced it, they removed it
-        return true; // redisManager.checkHealth();
+        // Redis is only a cache, so an outage must not take the instance out of rotation:
+        // report it in the logs, but keep /health based on storage alone.
+        if (redisManager.isEnabled) {
+          redisManager.checkHealth().catch((error: any) => console.error("Redis health check failed:", error));
+        }
       })
       .then(() => {
         res.status(200).send("Healthy");
@@ -152,11 +170,13 @@ export function getAcquisitionRouter(config: AcquisitionConfig): express.Router 
 
   const updateCheck = function (newApi: boolean) {
     return function (req: express.Request, res: express.Response, next: (err?: any) => void) {
-      const deploymentKey: string = String(req.query.deploymentKey || req.query.deployment_key);
+      const deploymentKey: string = getQueryParam(req, "deploymentKey", "deployment_key");
       const key: string = redis.Utilities.getDeploymentKeyHash(deploymentKey);
-      const clientUniqueId: string = String(req.query.clientUniqueId || req.query.client_unique_id);
+      // Without a client id the device cannot be bucketed, so it gets the non-rollout package.
+      const clientUniqueId: string = getQueryParam(req, "clientUniqueId", "client_unique_id");
       const url: string = getUrlKey(req.originalUrl);
       let fromCache: boolean = true;
+      let cacheGeneration: string = null;
       let redisError: Error;
 
       redisManager
@@ -168,7 +188,22 @@ export function getAcquisitionRouter(config: AcquisitionConfig): express.Router 
         })
         .then((cachedResponse: redis.CacheableResponse) => {
           fromCache = !!cachedResponse;
-          return cachedResponse || createResponseUsingStorage(req, res, storage);
+          if (cachedResponse) {
+            return cachedResponse;
+          }
+
+          // Read the cache generation before storage, so the response is only cached
+          // if no release change invalidated the cache while it was being built.
+          return redisManager
+            .getCacheGeneration(key)
+            .catch((error: Error) => {
+              redisError = redisError || error;
+              return null;
+            })
+            .then((generation: string) => {
+              cacheGeneration = generation;
+              return createResponseUsingStorage(req, res, storage);
+            });
         })
         .then((response: redis.CacheableResponse) => {
           if (!response) {
@@ -198,8 +233,8 @@ export function getAcquisitionRouter(config: AcquisitionConfig): express.Router 
           res.status(response.statusCode).send(newApi ? utils.convertObjectToSnakeCase(updateCheckBody) : updateCheckBody);
 
           // Update REDIS cache after sending the response so that we don't block the request.
-          if (!fromCache) {
-            return redisManager.setCachedResponse(key, url, response);
+          if (!fromCache && cacheGeneration !== null) {
+            return redisManager.setCachedResponse(key, url, response, cacheGeneration);
           }
         })
         .then(() => {
@@ -234,7 +269,17 @@ export function getAcquisitionRouter(config: AcquisitionConfig): express.Router 
       let redisUpdatePromise: Promise<void>;
 
       if (req.body.label && req.body.status === redis.DEPLOYMENT_FAILED) {
-        redisUpdatePromise = redisManager.incrementLabelStatusCount(deploymentKey, req.body.label, req.body.status);
+        redisUpdatePromise = redisManager
+          .incrementLabelStatusCount(deploymentKey, req.body.label, req.body.status)
+          .then(() => {
+            // In the background: the deployment may want the release disabled now. Never lets
+            // an error reach the device's status report.
+            try {
+              autoDisable.evaluateAfterFailure(storage, redisManager, deploymentKey, String(req.body.label));
+            } catch (error) {
+              console.error("Auto-disable check failed:", error);
+            }
+          });
       } else {
         const labelOrAppVersion: string = req.body.label || appVersion;
         redisUpdatePromise = redisManager.recordUpdate(
