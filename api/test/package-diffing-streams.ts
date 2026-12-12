@@ -128,6 +128,20 @@ describe("Package diffing streams", () => {
     }
   });
 
+  it("rejects a diff of a damaged archive and removes the partial diff file", async () => {
+    const damaged = path.join(dir, "damaged.zip");
+    fs.writeFileSync(damaged, "this is not a zip file");
+    const oldManifest = new PackageManifest(new Map<string, string>().set("CodePush/main.jsbundle", "oldhash"));
+    const newManifest = new PackageManifest(new Map<string, string>().set("CodePush/main.jsbundle", "newhash"));
+
+    const workDir: string = getTempDirectory();
+    const countDiffFiles = (): number => fs.readdirSync(workDir).filter((name: string) => name.startsWith("diff_")).length;
+    const before = countDiffFiles();
+    await assert.rejects(withTimeout(differ.generateDiffArchive(oldManifest, newManifest, damaged), 5000, "The diff"));
+    await new Promise((resolve) => setTimeout(resolve, 50)); // The partial file is unlinked asynchronously.
+    assert.ok(countDiffFiles() <= before, "a partial diff was left in the temp folder");
+  });
+
   describe("when the blob server drops the connection mid-download", () => {
     let server: http.Server;
     let url: string;

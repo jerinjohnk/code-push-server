@@ -133,9 +133,25 @@ export class PackageDiffer {
       const diffFilePath = path.join(PackageDiffer.WORK_DIRECTORY_PATH, "diff_" + PackageDiffer.randomString(20) + ".zip");
       const writeStream: stream.Writable = fs.createWriteStream(diffFilePath);
       const diffFile = new yazl.ZipFile();
+      let failed = false;
+      let closeZipFile: () => void = null;
+      // Rejects once and removes the partial diff file, so a failed diff leaves nothing behind.
+      const failDiff = (error: any): void => {
+        if (failed) return;
+        failed = true;
+        if (closeZipFile) closeZipFile();
+        diffFile.outputStream.unpipe(writeStream);
+        writeStream.destroy();
+        fs.unlink(diffFilePath, (): void => {
+          // Ignore errors: the file may not exist.
+        });
+        reject(error);
+      };
 
+      // A write error (e.g. a full disk) is emitted on the file stream; unhandled, it crashes the process.
+      writeStream.on("error", failDiff);
       diffFile.outputStream.pipe(writeStream).on("close", () => {
-        resolve(diffFilePath);
+        if (!failed) resolve(diffFilePath);
       });
 
       const json: string = JSON.stringify({ deletedFiles: diff.deletedFiles });
@@ -146,7 +162,7 @@ export class PackageDiffer {
         // strictFileNames: reject backslash entry names, as yauzl 2 did (see hash-utils.ts).
         yauzl.open(newArchiveFilePath, { strictFileNames: true }, (error?: any, zipFile?: yauzl.ZipFile) => {
           if (error) {
-            reject(error);
+            failDiff(error);
             return;
           }
 
@@ -157,14 +173,8 @@ export class PackageDiffer {
           let pendingOpens = 0; // openReadStream calls whose stream hasn't been added yet
           let allEntriesSeen = false;
           let ended = false;
-          let failed = false;
-          const fail = (error: any): void => {
-            if (!failed) {
-              failed = true;
-              zipFile.close();
-              reject(error);
-            }
-          };
+          closeZipFile = () => zipFile.close();
+          const fail = failDiff;
           const endIfDone = (): void => {
             if (!failed && !ended && allEntriesSeen && pendingOpens === 0) {
               ended = true;
@@ -236,6 +246,8 @@ export class PackageDiffer {
             resolve(diffBlobInfo);
           })
           .catch((): void => {
+            // The device gets the full package instead; don't leave the diff file in the temp folder.
+            fs.unlink(diffArchiveFilePath, (): void => {});
             resolve(null);
           });
       });
