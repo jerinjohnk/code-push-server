@@ -24,6 +24,18 @@ let isValidCommandCategory = false;
 // Commands are the verb following the command category (e.g.:  "add" in "app add").
 let isValidCommand = false;
 let wasHelpShown = false;
+// Set when the arguments are invalid, so that the CLI exits with an error code after the help.
+let wasUsageError = false;
+let usageErrorDetail: string = null;
+
+export function getUsageError(): { failed: boolean; detail: string } {
+  return { failed: wasUsageError, detail: usageErrorDetail };
+}
+
+function showUsageError(showRootDescription?: boolean): void {
+  wasUsageError = true;
+  showHelp(showRootDescription);
+}
 
 export function showHelp(showRootDescription?: boolean): void {
   if (!wasHelpShown) {
@@ -133,7 +145,7 @@ function addCommonConfiguration(yargs: Argv): void {
   yargs
     .wrap(/*columnLimit*/ null)
     .string("_") // Interpret non-hyphenated arguments as strings (e.g. an app version of '1.10').
-    .fail((msg: string) => showHelp()); // Suppress the default error message.
+    .fail((msg: string) => showUsageError()); // Suppress the default error message.
 }
 
 function appList(commandName: string, yargs: Argv): void {
@@ -958,7 +970,7 @@ yargs
         type: "string",
       })
       .check((argv: any, aliases: { [aliases: string]: string }): any => {
-        return checkValidReleaseOptions(argv);
+        return checkValidReleaseOptions(argv) && checkHermesFlagValues(process.argv.slice(2));
       });
 
     addCommonConfiguration(yargs);
@@ -1071,7 +1083,10 @@ yargs
   .alias("v", "version")
   .version(packageJson.version)
   .wrap(/*columnLimit*/ null)
-  .fail((msg: string) => showHelp(/*showRootDescription*/ true)).argv; // Suppress the default error message.
+  // .string("_") above does not stop yargs from reading positional arguments as numbers, which
+  // turned a target binary version of 1.10 into 1.1.
+  .parserConfiguration({ "parse-positional-numbers": false })
+  .fail((msg: string) => showUsageError(/*showRootDescription*/ true)).argv; // Suppress the default error message.
 
 export function createCommand(): cli.ICommand {
   let cmd: cli.ICommand;
@@ -1546,6 +1561,11 @@ export function createCommand(): cli.ICommand {
         break;
     }
 
+    if (!cmd) {
+      // Arguments yargs accepted but that don't make up a command, e.g. a missing required name.
+      wasUsageError = true;
+    }
+
     return cmd;
   }
 }
@@ -1561,6 +1581,22 @@ function isValidRollout(args: any): boolean {
 
 function checkValidReleaseOptions(args: any): boolean {
   return isValidRollout(args) && !!args["deploymentName"];
+}
+
+// yargs reads a value that starts with "-" as an option of its own, so `--extra-hermes-flags -O`
+// released without the flag (and set an unknown option O). Joining the value would be ambiguous
+// with the command's own short options (-g is --gradleFile), so ask for the "=" form instead.
+export function checkHermesFlagValues(args: string[]): boolean {
+  // Declared here, not at module level: yargs parses the arguments while this module loads.
+  const HERMES_FLAG_OPTION_NAMES = ["--extraHermesFlags", "--extra-hermes-flags", "--hf"];
+  for (let i = 0; i < args.length - 1; i++) {
+    if (HERMES_FLAG_OPTION_NAMES.indexOf(args[i]) !== -1 && args[i + 1].startsWith("-")) {
+      usageErrorDetail = `Hermes flags that start with "-" must be joined with "=", for example: ${args[i]}=${args[i + 1]}`;
+      return false;
+    }
+  }
+
+  return true;
 }
 
 function getRolloutValue(input: string): number {

@@ -107,6 +107,8 @@ export class AppInsights {
         .setAutoCollectRequests(false)
         .setAutoCollectPerformance(false)
         .setAutoCollectExceptions(true)
+        // applicationinsights 2.9 sends a heartbeat metric by default; 2.7 did not.
+        .setAutoCollectHeartbeat(false)
         .start();
     }
   }
@@ -250,7 +252,8 @@ export class AppInsights {
             // Contains information like appName or deploymentName, depending on the route
             if (req.params) {
               for (const paramName in req.params) {
-                if (req.params.hasOwnProperty(paramName)) {
+                // Express 5 route params have a null prototype, so no hasOwnProperty method.
+                if (Object.prototype.hasOwnProperty.call(req.params, paramName)) {
                   eventProperties[paramName] = req.params[paramName];
                 }
               }

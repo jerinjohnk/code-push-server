@@ -42,7 +42,9 @@ export function generatePackageManifestFromZip(filePath: string): Promise<Packag
   let zipFile: any;
   return new Promise<PackageManifest>((resolve, reject) => {
 
-    yauzl.open(filePath, { lazyEntries: true }, (error?: any, openedZipFile?: any): void => {
+    // strictFileNames: yauzl 2 rejected entry names with backslashes; yauzl 3 rewrites them to "/"
+    // by default, which would accept a package that devices unpack wrongly.
+    yauzl.open(filePath, { lazyEntries: true, strictFileNames: true }, (error?: any, openedZipFile?: any): void => {
       if (error) {
         // This is the first time we try to read the package as a .zip file;
         // however, it may not be a .zip file.  Handle this gracefully.

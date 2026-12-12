@@ -14,6 +14,16 @@ function run() {
 
   if (!command) {
     parser.showHelp(/*showRootDescription*/ false);
+
+    // Invalid arguments exit with an error code, so that scripts and CI notice. Running the CLI
+    // with no arguments at all only shows the help.
+    const usageError = parser.getUsageError();
+    if (usageError.detail) {
+      console.error(chalk.red(`[Error]  ${usageError.detail}`));
+    }
+    if (process.argv.length > 2) {
+      process.exitCode = 1;
+    }
     return;
   }
 

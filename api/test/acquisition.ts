@@ -174,6 +174,23 @@ describe("Acquisition Rest API", () => {
         });
     });
 
+    it("returns 400, not 500, for a repeated deploymentKey parameter", (done) => {
+      request(server || serverUrl)
+        .get(
+          "/updateCheck?" +
+            queryString.stringify({
+              deploymentKey: [requestParameters.deploymentKey, requestParameters.deploymentKey],
+              packageHash: requestParameters.packageHash,
+              appVersion: requestParameters.appVersion,
+            })
+        )
+        .expect(400)
+        .end(function (err: any, result: any) {
+          if (err) throw err;
+          done();
+        });
+    });
+
     it("returns 400 for malformed URL with missing app version parameter", (done) => {
       request(server || serverUrl)
         .get(

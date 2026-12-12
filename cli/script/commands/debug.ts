@@ -4,7 +4,6 @@
 import * as childProcess from "child_process";
 import * as cli from "../../script/types/cli";
 import * as moment from "moment";
-import * as path from "path";
 import * as Q from "q";
 
 const simctl = require("simctl");
@@ -69,11 +68,20 @@ class AndroidDebugPlatform implements IDebugPlatform {
 class iOSDebugPlatform implements IDebugPlatform {
   private getSimulatorID(): string {
     const output: any = simctl.list({ devices: true, silent: true });
-    const simulators: string[] = output.json.devices
-      .map((platform: any) => platform.devices)
-      .reduce((prev: any, next: any) => prev.concat(next))
-      .filter((device: any) => device.state === "Booted")
-      .map((device: any) => device.id);
+    if (!output.json) {
+      throw new Error("Couldn't list the iOS simulators. Check that Xcode and its command line tools are installed.");
+    }
+
+    // simctl lists devices by runtime: an object keyed by runtime name since Xcode 9, an array of
+    // { devices } before. Devices carry "udid" ("id" in old versions).
+    const devicesByRuntime: any = output.json.devices;
+    const deviceLists: any[][] = Array.isArray(devicesByRuntime)
+      ? devicesByRuntime.map((runtime: any) => runtime.devices)
+      : Object.keys(devicesByRuntime).map((runtime: string) => devicesByRuntime[runtime]);
+    const simulators: string[] = []
+      .concat(...deviceLists)
+      .filter((device: any) => device && device.state === "Booted")
+      .map((device: any) => device.udid || device.id);
 
     return simulators[0];
   }
@@ -88,8 +96,20 @@ class iOSDebugPlatform implements IDebugPlatform {
       throw new Error("No iOS simulators found. Re-run this command after starting one.");
     }
 
-    const logFilePath: string = path.join(process.env.HOME, "Library/Logs/CoreSimulator", simulatorID, "system.log");
-    return childProcess.spawn("tail", ["-f", logFilePath]);
+    // Simulators no longer write a system.log file: read the unified log from the simulator instead.
+    return childProcess.spawn("xcrun", [
+      "simctl",
+      "spawn",
+      simulatorID,
+      "log",
+      "stream",
+      "--style",
+      "compact",
+      "--level",
+      "debug",
+      "--predicate",
+      `eventMessage CONTAINS "${logMessagePrefix.trim()}"`,
+    ]);
   }
 
   public normalizeLogMessage(message: string): string {
@@ -138,9 +158,21 @@ export default function (command: cli.IDebugCommand): Q.Promise<void> {
       console.log(`Listening for ${platform} debug logs (Press CTRL+C to exit)`);
 
       logProcess.stdout.on("data", processLogData.bind(debugPlatform));
-      logProcess.stderr.on("data", reject);
 
-      logProcess.on("close", resolve);
+      // Fail only if the log process does: the simulator's log tool writes warnings to stderr and
+      // keeps streaming. (Rejecting with the raw stderr Buffer also printed "[Error]  undefined".)
+      let errorOutput = "";
+      logProcess.stderr.on("data", (data: Buffer) => {
+        errorOutput += data.toString();
+      });
+      logProcess.on("error", reject);
+      logProcess.on("close", (code: number) => {
+        if (code) {
+          reject(new Error(errorOutput.trim() || `The ${platform} log process exited with code ${code}.`));
+        } else {
+          resolve();
+        }
+      });
     } catch (e) {
       reject(e);
     }

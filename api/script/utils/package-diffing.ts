@@ -143,19 +143,37 @@ export class PackageDiffer {
       diffFile.addReadStream(readStream, PackageDiffer.MANIFEST_FILE_NAME);
 
       if (diff.newOrUpdatedEntries.size > 0) {
-        yauzl.open(newArchiveFilePath, (error?: any, zipFile?: yauzl.ZipFile) => {
+        // strictFileNames: reject backslash entry names, as yauzl 2 did (see hash-utils.ts).
+        yauzl.open(newArchiveFilePath, { strictFileNames: true }, (error?: any, zipFile?: yauzl.ZipFile) => {
           if (error) {
             reject(error);
             return;
           }
 
-          let readStreamCounter = 0; // Counter to track the number of read streams
-          let readStreamError = null; // Error flag for read streams
+          // yazl copies the added streams one after another, so the diff can be closed as soon as
+          // every changed entry has been added. Waiting for yauzl's "close" and counting finished
+          // streams did not work: yauzl closes when the last raw stream ends, before its inflated
+          // stream does, so end() was never called and the diff hung.
+          let pendingOpens = 0; // openReadStream calls whose stream hasn't been added yet
+          let allEntriesSeen = false;
+          let ended = false;
+          let failed = false;
+          const fail = (error: any): void => {
+            if (!failed) {
+              failed = true;
+              zipFile.close();
+              reject(error);
+            }
+          };
+          const endIfDone = (): void => {
+            if (!failed && !ended && allEntriesSeen && pendingOpens === 0) {
+              ended = true;
+              diffFile.end();
+            }
+          };
 
           zipFile
-            .on("error", (error: any): void => {
-              reject(error);
-            })
+            .on("error", fail)
             .on("entry", (entry: yauzl.Entry): void => {
               if (
                 !PackageDiffer.isEntryInMap(entry.fileName, /*hash*/ null, diff.newOrUpdatedEntries, /*requireContentMatch*/ false)
@@ -166,35 +184,23 @@ export class PackageDiffer {
                 diffFile.addEmptyDirectory(entry.fileName);
                 return;
               }
+
+              pendingOpens++;
               zipFile.openReadStream(entry, (error?: any, readStream?: stream.Readable) => {
+                pendingOpens--;
                 if (error) {
-                  reject(error);
+                  fail(error);
                   return;
                 }
 
-                readStreamCounter++;
-
-                readStream
-                  .on("error", (error: any): void => {
-                    readStreamError = error;
-                    reject(error);
-                  })
-                  .on("end", (): void => {
-                    readStreamCounter--;
-                  });
-
+                readStream.on("error", fail);
                 diffFile.addReadStream(readStream, entry.fileName);
+                endIfDone();
               });
             })
-            .on("close", (): void => {
-              if (readStreamCounter === 0) {
-                // All read streams have completed, no need to wait
-                if (readStreamError) {
-                  reject(readStreamError);
-                } else {
-                  diffFile.end();
-                }
-              }
+            .on("end", (): void => {
+              allEntriesSeen = true;
+              endIfDone();
             });
         });
       } else {
@@ -301,6 +307,8 @@ export class PackageDiffer {
       // and the diff job hangs forever.
       req.on("error", fail);
       req.on("response", (response: any) => {
+        // A connection reset while the body downloads is emitted here; unhandled, it crashes the process.
+        response.on("error", fail);
         if (response.status >= 400) {
           fail(new Error(`Downloading the manifest failed with HTTP ${response.status}.`));
         }
@@ -347,6 +355,8 @@ export class PackageDiffer {
 
       req.on("error", fail);
       req.on("response", (response: any) => {
+        // A connection reset while the body downloads is emitted here; unhandled, it crashes the process.
+        response.on("error", fail);
         if (response.status >= 400) {
           fail(new Error(`Downloading the package archive failed with HTTP ${response.status}.`));
         }

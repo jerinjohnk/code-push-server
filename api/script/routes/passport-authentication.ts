@@ -291,7 +291,23 @@ export class PassportAuthentication {
       "/auth/callback/" + providerName,
       limiter,
       this._cookieSessionMiddleware,
-      passport.authenticate(strategyName, { failureRedirect: "/auth/login/" + providerName, session: false }),
+      (req: Request, res: Response, next: (err?: any) => void): any => {
+        passport.authenticate(strategyName, { failureRedirect: "/auth/login/" + providerName, session: false })(
+          req,
+          res,
+          (err?: any): void => {
+            // passport-github2 0.1.10+ fails sign-in with this plain Error when GitHub lists no email
+            // addresses, where 0.1.9 returned a profile without one. Show the same page as below
+            // rather than a 500. Its InternalOAuthError for a failed request is still an error.
+            if (err && err.name === "Error" && err.message === "Failed to fetch user emails") {
+              PassportAuthentication.sendNoEmailAddressPage(res, providerName);
+              return;
+            }
+
+            next(err);
+          }
+        );
+      },
       (req: Request, res: Response, next: (err?: any) => void): any => {
         const action: string = req.session["action"];
         const hostname: string = req.session["hostname"];
@@ -303,11 +319,11 @@ export class PassportAuthentication {
         }
 
         const emailAddress: string = PassportAuthentication.getEmailAddress(user);
-        if (!emailAddress && providerName === PassportAuthentication.MICROSOFT_PROVIDER_NAME) {
-          const message: string =
-            "You've successfully signed in your Microsoft account, but we couldn't get an email address from it." +
-            "<br/>Please fill the basic information (i.e. First/Last name, Email address) for your Microsoft account in case of absence, then try to run 'code-push-standalone login' again.";
-          restErrorUtils.sendForbiddenPage(res, message);
+        if (
+          !emailAddress &&
+          (providerName === PassportAuthentication.MICROSOFT_PROVIDER_NAME || providerName === PassportAuthentication.GITHUB_PROVIDER_NAME)
+        ) {
+          PassportAuthentication.sendNoEmailAddressPage(res, providerName);
           return;
         } else if (!emailAddress) {
           restErrorUtils.sendUnknownError(
@@ -440,6 +456,16 @@ export class PassportAuthentication {
 
       res.render("accesskey", { accessKey: accessKey, isNewAccount: isNewAccount });
     });
+  }
+
+  private static sendNoEmailAddressPage(res: Response, providerName: string): void {
+    const message: string =
+      providerName === PassportAuthentication.MICROSOFT_PROVIDER_NAME
+        ? "You've successfully signed in your Microsoft account, but we couldn't get an email address from it." +
+          "<br/>Please fill the basic information (i.e. First/Last name, Email address) for your Microsoft account in case of absence, then try to run 'code-push-standalone login' again."
+        : "You've successfully signed in your GitHub account, but we couldn't get an email address from it." +
+          "<br/>Please add and verify a primary email address in your GitHub settings, then try to run 'code-push-standalone login' again.";
+    restErrorUtils.sendForbiddenPage(res, message);
   }
 
   private getCallbackUrl(providerName: string): string {

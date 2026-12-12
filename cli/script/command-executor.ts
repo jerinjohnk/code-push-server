@@ -457,9 +457,23 @@ function deleteConnectionInfoCache(printMessage: boolean = true): void {
 
 function deleteFolder(folderPath: string): Promise<void> {
   return Promise<void>((resolve, reject, notify) => {
-    // glob: rimraf 2 expanded patterns by default, and callers pass ones like `${tmpdir}/react-*`.
-    rimraf(folderPath, { glob: true }).then(() => resolve(<void>null), reject);
+    // A literal path, as rimraf 2 treated an existing path. Glob parsing would break Windows paths
+    // (backslash is glob's escape character) and paths containing [], {} and similar.
+    rimraf(folderPath).then(() => resolve(<void>null), reject);
   });
+}
+
+// Deletes the React Native bundler caches in the temp folder (`${os.tmpdir()}/react-*`) without
+// parsing the temp folder's path as a glob pattern.
+function deleteTempReactFolders(): Promise<void> {
+  const tempDir: string = os.tmpdir();
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(tempDir).filter((name: string) => name.startsWith("react-"));
+  } catch (e) {
+    // An unreadable temp folder has nothing to clean up.
+  }
+  return names.reduce((chain: Promise<void>, name: string) => chain.then(() => deleteFolder(path.join(tempDir, name))), Q<void>(null));
 }
 
 function deploymentAdd(command: cli.IDeploymentAddCommand): Promise<void> {
@@ -1113,7 +1127,9 @@ function getReactNativeProjectAppVersion(command: cli.IReleaseReactCommand, proj
       }
     }
 
-    const plistContents = fs.readFileSync(resolvedPlistFile).toString();
+    // plist 5 (xmldom 0.9) rejects a byte order mark or whitespace before the XML declaration,
+    // which plist 3 accepted.
+    const plistContents = fs.readFileSync(resolvedPlistFile).toString().replace(/^\uFEFF/, "").trimStart();
 
     let parsedPlist;
 
@@ -1598,7 +1614,7 @@ export const releaseReact = (command: cli.IReleaseReactCommand): Promise<void> =
       })
       // This is needed to clear the react native bundler cache:
       // https://github.com/facebook/react-native/issues/4289
-      .then(() => deleteFolder(`${os.tmpdir()}/react-*`))
+      .then(() => deleteTempReactFolders())
       .then(async () => {
         if (command.useHermes && command.disableHermes) {
           throw new Error("--useHermes and --disableHermes cannot be used together.");

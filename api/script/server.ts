@@ -28,7 +28,12 @@ defaultServer.start(function (err: Error, app: express.Express) {
       console.log("API host listening at https://localhost:" + port);
     });
   } else {
-    server = app.listen(port, function () {
+    // Express 5 passes listen errors (EADDRINUSE, EACCES) to this callback instead of throwing;
+    // rethrow so the process exits and App Service restarts it, as with Express 4.
+    server = app.listen(port, function (err?: Error) {
+      if (err) {
+        throw err;
+      }
       console.log("API host listening at http://localhost:" + port);
     });
   }
