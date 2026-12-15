@@ -11,6 +11,20 @@ To run the CodePush CLI, follow these steps:
 1. Build the CLI by running `npm run build`.
 1. Install CLI globally by running `npm install -g`.
 
+Run `code-push-standalone --version` to check which version is installed.
+
+## Upgrading to 0.1.0
+
+Version 0.1.0 brings upgraded dependencies and several fixes. Check these before you switch, especially in CI scripts:
+
+- **Node.js 22.13 or later is required** (Node 24 LTS recommended, as pinned in `mise.toml`). Upgrade Node on developer machines and CI images first.
+- **Target binary versions are sent exactly as typed.** Earlier versions read a positional version as a number, so `release MyApp ./www 1.10` was released to `1.1`. It now goes to `1.10`. If you relied on the old behaviour, or have releases stored under the wrong version, check `deployment history` before releasing again.
+- **Hermes flags that start with `-` must use `=`.** Write `--extraHermesFlags=-O` (or `--extra-hermes-flags=-O`). The space form, `--extraHermesFlags -O`, silently dropped the flag before and is now rejected with an error.
+- **Invalid arguments exit with code 1** instead of 0, so a script with a mistyped command now fails rather than passing silently.
+- **New commands need an updated server.** Webhooks, audit logs, deployment settings, the Viewer role and access keys limited to some apps need the matching server. Against an older server the CLI reports that the feature is unsupported instead of falling back silently. Releasing, promoting, rolling back and other existing commands work against both.
+
+Older CLI versions keep working against the updated server, but they don't have these fixes or the new commands.
+
 ## Prerequisites
 
 1. From `cli` folder run `azurite`
